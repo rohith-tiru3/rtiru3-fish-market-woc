@@ -1,0 +1,11 @@
+# Decision 001
+- Date: 2026-12-21
+- Options: AWS, Azure, Localhost(Mac)
+- Decision: AWS
+- Why: 
+  - Learn a few relevant AWS modules
+  - Learn about Serverless Computing
+  - Be able to use pipelines provided by AWS 
+- Consequences: 
+  - A slightly longer learning curve beyond scope of this training
+  - Challenge not to hit the upper billing limit of 30$

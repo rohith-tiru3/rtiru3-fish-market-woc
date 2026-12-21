@@ -1,0 +1,4 @@
+- Delivery Address in fish_market_sales.csv is null for a few sales records
+- In fish_market_sales.csv, some records have just date. some have date and time.
+- In fish_market_sales.csv, some records have unit with GBP(£) symbol. Some just have a number
+- In fish_market_sales.csv, some records have discount field in percentage. Some have just a number
