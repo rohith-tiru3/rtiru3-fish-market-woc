@@ -1,0 +1,82 @@
+[
+  {
+    "fish_id": "F01",
+    "name": "Tuna",
+    "category": "Oily",
+    "origin": "Indian Ocean",
+    "unit": "whole fish",
+    "msc_certified": true
+  },
+  {
+    "fish_id": "F02",
+    "name": "Marlin",
+    "category": "Oily",
+    "origin": "Atlantic",
+    "unit": "whole fish",
+    "msc_certified": false
+  },
+  {
+    "fish_id": "F03",
+    "name": "Mackerel",
+    "category": "Oily",
+    "origin": "North Sea",
+    "unit": "whole fish",
+    "msc_certified": true
+  },
+  {
+    "fish_id": "F04",
+    "name": "Sea Bass",
+    "category": "White",
+    "origin": "Mediterranean",
+    "unit": "whole fish",
+    "msc_certified": false
+  },
+  {
+    "fish_id": "F05",
+    "name": "Carp",
+    "category": "Freshwater",
+    "origin": "UK farmed",
+    "unit": "whole fish",
+    "msc_certified": false
+  },
+  {
+    "fish_id": "F06",
+    "name": "Trout",
+    "category": "Freshwater",
+    "origin": "Scotland",
+    "unit": "whole fish",
+    "msc_certified": true
+  },
+  {
+    "fish_id": "F07",
+    "name": "Salmon",
+    "category": "Oily",
+    "origin": "Scotland",
+    "unit": "fillet pack",
+    "msc_certified": true
+  },
+  {
+    "fish_id": "F08",
+    "name": "Cod",
+    "category": "White",
+    "origin": "North Atlantic",
+    "unit": "fillet pack",
+    "msc_certified": true
+  },
+  {
+    "fish_id": "F09",
+    "name": "Sardines",
+    "category": "Oily",
+    "origin": "Cornwall",
+    "unit": "pack of 6",
+    "msc_certified": true
+  },
+  {
+    "fish_id": "F10",
+    "name": "Haddock",
+    "category": "White",
+    "origin": "North Sea",
+    "unit": "fillet pack",
+    "msc_certified": true
+  }
+]

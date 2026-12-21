@@ -1,0 +1,9 @@
+# Common packages for the local platform. Install into a virtual environment:
+#   python3 -m venv .venv && source .venv/bin/activate && pip install -r requirements.txt
+# Add the tools you choose (dbt-duckdb, dagster, apache-airflow, pyspark, ...) as you go.
+duckdb>=1.1
+pyarrow>=15
+pandas>=2.2
+deltalake>=0.20
+requests>=2.31
+tenacity>=8.2

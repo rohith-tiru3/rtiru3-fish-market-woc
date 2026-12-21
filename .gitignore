@@ -1,0 +1,38 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Secrets and local config
+.env
+*.tfvars
+!example.tfvars
+
+# Terraform
+.terraform/
+*.tfstate
+*.tfstate.*
+
+# dbt
+target/
+dbt_packages/
+logs/
+.user.yml
+
+# Local lake output (keep it out of git)
+lake/
+output/
+*.parquet
+*.duckdb
+*.duckdb.wal
+
+# Spark and notebooks
+spark-warehouse/
+metastore_db/
+.ipynb_checkpoints/
+
+# OS and editors
+.DS_Store
+.idea/
+.vscode/
