@@ -36,3 +36,7 @@ metastore_db/
 .DS_Store
 .idea/
 .vscode/
+
+# AWS SAM build output
+.aws-sam/
+.venv-aws/

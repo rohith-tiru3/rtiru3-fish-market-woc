@@ -7,3 +7,6 @@ pandas>=2.2
 deltalake>=0.20
 requests>=2.31
 tenacity>=8.2
+
+# AWS Glue and Athena pipeline client (also provided by the Lambda runtime)
+boto3>=1.36,<2
