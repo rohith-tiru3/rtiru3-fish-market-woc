@@ -1,0 +1,17 @@
+[sqlfluff]
+dialect = duckdb
+max_line_length = 110
+templater = placeholder
+
+# DuckDB CLI directives are not SQL. Render only these two lines as comments.
+[sqlfluff:templater:placeholder]
+param_regex = (?m)^\.echo (?P<param_name>on|off)$
+on = -- echo on
+off = -- echo off
+
+[sqlfluff:rules:references.special_chars]
+allow_space_in_identifier = True
+additional_allowed_characters = .
+
+[sqlfluff:rules:capitalisation.identifiers]
+extended_capitalisation_policy = lower
