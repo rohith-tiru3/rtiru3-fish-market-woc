@@ -133,3 +133,75 @@ With the mock API running and inputs unchanged, run `.venv/bin/python src/ingest
 | Temporary lake replay | 2 | 0 | 24 | 2 | 1,800 |
 
 The temporary runs recovered from three HTTP 503 responses. Both replays left the stored data and checkpoint unchanged. This test covers sequential runs with a single writer.
+
+## Decision 008 — Lake layers, table naming and write access
+
+**23 December 2026 · Module 5 · Accepted**
+
+Use one S3 bucket in London with three top-level prefixes. The bucket name comes from the `LakeBucket` output of the `fish-market-bronze` stack. Mirror the prefixes under `lake/` for local development. The `incoming/` upload area and `_metadata/` control files sit outside the three layers.
+
+**Only the pipeline writes layer data.** Developers and analysts may read where separately authorised. They submit corrections through the source and rerun the pipeline. They must never upload, edit or delete layer objects directly.
+
+| Layer | Storage path | Permitted pipeline writer | Contents |
+|---|---|---|---|
+| Bronze | `bronze/<source_type>/<dataset>/ingest_date=<date>/batch_id=<uuid>/` | `FileLoaderRole` for `files/` and `ApiLoaderRole` for `api/` | Unchanged inputs and API responses from committed batches |
+| Silver | `silver/<table>/` | `SilverPipelineRole` only | Cleaned, typed, validated records, rejected rows and duplicate audit records |
+| Gold | `gold/<table>/` | `GoldPipelineRole` only | Reporting dimensions and facts built from silver |
+
+### Table names
+
+Use lowercase `snake_case` and the logical name `<layer>.<table>`. Keep dates, batch IDs, file extensions and storage formats out of table names.
+
+- **Bronze** uses `<source_type>_<dataset>` to distinguish deliveries of the same business data. The current names are `bronze.files_fish_market_sales`, `bronze.files_stores`, `bronze.files_fish_catalogue`, `bronze.files_price_list`, `bronze.api_fish`, `bronze.api_prices` and `bronze.api_reviews`. Reserve `bronze.stream_order_events` for the future stream consumer.
+- **Silver** uses canonical dataset names such as `silver.sales`, `silver.customers`, `silver.fish`, `silver.prices`, `silver.stores` and `silver.reviews`. Use `silver.sales_rejected` and `silver.sales_duplicates` for the exceptions defined in the [sales contract](silver-data-contract.md).
+- **Gold** uses `fact_` for measures at a defined grain and `dim_` for descriptive tables. The [star schema](gold-er-diagram.md) defines `gold.fact_sales`, `gold.fact_reviews`, `gold.dim_date`, `gold.dim_customer`, `gold.dim_fish`, `gold.dim_store` and `gold.dim_channel`.
+
+For example, `bronze.files_fish_market_sales` reads committed objects below `bronze/files/fish_market_sales/`. The transformation pipeline writes `silver.sales` under `silver/sales/` and later publishes `gold.fact_sales` under `gold/fact_sales/`. These are agreed logical names. Creating the folders does not register catalog tables or run transformations.
+
+### Enforcement
+
+The [SAM template](../template.yaml) denies object writes and deletes by principals outside the designated roles, using [AWS role ARN conditions](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_condition-keys.html#condition-keys-principalarn). Role policies limit writes to the assigned prefix. Silver can read bronze and its manifests. Gold can read silver. Neither transformation role has delete permissions. Limit who can pass the roles or modify pipeline code. The local mirror follows the same convention without AWS IAM enforcement.
+
+## Decision 009 — Apache Iceberg for silver prices
+
+**23 December 2026 · Module 5 · Accepted**
+
+Use **Apache Iceberg v2** with Parquet data files in Amazon S3, the AWS Glue Data Catalog and Athena engine version 3. The first table is `silver.prices`. Bronze retains the original JSON. The [silver price loader](../src/transformation/silver_prices.py) runs as `SilverPipelineRole` and reads the latest checksum-verified file batch for `price_list.json`. It excludes the API copy so each price period is loaded once.
+
+### Why Iceberg
+
+Price corrections and new prices require two kinds of history. The dates in each row describe when the price applied to sales. Iceberg snapshots let us inspect what the table contained before a correction. Plain Parquet files alone would require separate commit and version tracking. Delta Lake also supports history. Iceberg fits the existing AWS stack because [Athena can create Iceberg v2 tables](https://docs.aws.amazon.com/athena/latest/ug/querying-iceberg-creating-tables.html) and query them through Glue.
+
+### Table design
+
+One row represents one fish product during one inclusive price period. The loader checks the logical key `(fish_id, valid_from)` and rejects overlapping periods. Keep the table unpartitioned because the initial snapshot contains just 19 rows.
+
+| Column | Athena type | Rule |
+|---|---|---|
+| `fish_id` | VARCHAR | Required catalogue identifier |
+| `fish` | VARCHAR | Required product name from the price list |
+| `price_gbp` | DECIMAL(12,2) | Positive GBP list price with penny precision |
+| `valid_from` | DATE | First day the price applies |
+| `valid_to` | DATE | Last applicable day, or null for an open period |
+
+The loader uses a single [Athena CREATE TABLE AS SELECT](https://docs.aws.amazon.com/athena/latest/ug/create-table-as.html) statement with typed values from this small reference file. It reads every row back for comparison. A rerun verifies the existing table without appending another copy or overwriting later edits. A changed source or table requires an explicit update decision. For larger sources, replace inline values with a staged relation. Retaining snapshots consumes storage, so define a retention policy before scheduling maintenance.
+
+### Deployment and verification
+
+In London (`eu-west-2`), the first invocation created `silver.prices` at `s3://fish-market-bronze-lake-1ntqfdml130c/silver/prices/`. The second invocation returned `VERIFIED`. Both used the same metadata file. The initial Iceberg snapshot ID is `5186791070516463334`. The table contained 19 rows for 10 fish, including 10 open price periods, and one snapshot after replay.
+
+To verify against the original bronze source before making any price changes, invoke the [deployed function](../template.yaml) with the training profile.
+
+```bash
+aws lambda invoke --profile rtiru-solirius --region eu-west-2 \
+  --function-name fish-market-bronze-silver-prices /tmp/silver-prices-result.json
+cat /tmp/silver-prices-result.json
+```
+
+Inspect the current history in Athena using the AWS Glue catalog.
+
+```sql
+SELECT fish_id, fish, price_gbp, valid_from, valid_to
+FROM silver.prices
+ORDER BY fish_id, valid_from;
+```

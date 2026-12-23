@@ -1,6 +1,6 @@
 AWSTemplateFormatVersion: '2010-09-09'
 Transform: AWS::Serverless-2016-10-31
-Description: Fish market bronze ingestion, invoked on demand
+Description: Fish market ingestion and silver price history, invoked on demand
 Parameters:
   ApiBaseUrl:
     Type: String
@@ -53,6 +53,158 @@ Resources:
             Condition:
               Bool:
                 aws:SecureTransport: 'false'
+          - Sid: OnlyBronzePipelineWrites
+            Effect: Deny
+            Principal: '*'
+            Action:
+              - s3:PutObject*
+              - s3:DeleteObject*
+              - s3:AbortMultipartUpload
+              - s3:RestoreObject
+            Resource: !Sub '${Lake.Arn}/bronze/*'
+            Condition:
+              ArnNotEquals:
+                aws:PrincipalArn:
+                  - !GetAtt FileLoaderRole.Arn
+                  - !GetAtt ApiLoaderRole.Arn
+          - Sid: OnlySilverPipelineWrites
+            Effect: Deny
+            Principal: '*'
+            Action:
+              - s3:PutObject*
+              - s3:DeleteObject*
+              - s3:AbortMultipartUpload
+              - s3:RestoreObject
+            Resource: !Sub '${Lake.Arn}/silver/*'
+            Condition:
+              ArnNotEquals:
+                aws:PrincipalArn:
+                  - !GetAtt SilverPipelineRole.Arn
+          - Sid: OnlyGoldPipelineWrites
+            Effect: Deny
+            Principal: '*'
+            Action:
+              - s3:PutObject*
+              - s3:DeleteObject*
+              - s3:AbortMultipartUpload
+              - s3:RestoreObject
+            Resource: !Sub '${Lake.Arn}/gold/*'
+            Condition:
+              ArnNotEquals:
+                aws:PrincipalArn:
+                  - !GetAtt GoldPipelineRole.Arn
+  SilverPipelineRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: SilverLayerAccess
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: s3:ListBucket
+                Resource: !GetAtt Lake.Arn
+                Condition:
+                  StringLike:
+                    s3:prefix:
+                      - 'bronze/*'
+                      - 'silver/*'
+                      - '_metadata/manifests/*'
+              - Effect: Allow
+                Action: s3:GetObject
+                Resource:
+                  - !Sub '${Lake.Arn}/bronze/*'
+                  - !Sub '${Lake.Arn}/_metadata/manifests/*'
+              - Effect: Allow
+                Action: [s3:GetObject, s3:PutObject, s3:AbortMultipartUpload]
+                Resource: !Sub '${Lake.Arn}/silver/*'
+        - PolicyName: PriceTable
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: [athena:StartQueryExecution, athena:GetQueryExecution, athena:GetQueryResults, athena:GetWorkGroup]
+                Resource: !Sub 'arn:${AWS::Partition}:athena:${AWS::Region}:${AWS::AccountId}:workgroup/primary'
+              - Effect: Allow
+                Action: [glue:GetDatabase, glue:GetTable, glue:CreateTable, glue:UpdateTable]
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:glue:${AWS::Region}:${AWS::AccountId}:catalog'
+                  - !Sub 'arn:${AWS::Partition}:glue:${AWS::Region}:${AWS::AccountId}:database/silver'
+                  - !Sub 'arn:${AWS::Partition}:glue:${AWS::Region}:${AWS::AccountId}:table/silver/prices'
+              - Effect: Allow
+                Action: s3:GetBucketLocation
+                Resource: !GetAtt Lake.Arn
+              - Effect: Allow
+                Action: [s3:ListBucket, s3:ListBucketMultipartUploads]
+                Resource: !GetAtt Lake.Arn
+                Condition:
+                  StringLikeIfExists:
+                    s3:prefix: ['', '_metadata/athena/prices*', 'silver/prices*']
+              - Effect: Allow
+                Action: [s3:GetObject, s3:PutObject, s3:AbortMultipartUpload, s3:ListMultipartUploadParts]
+                Resource: !Sub '${Lake.Arn}/_metadata/athena/prices/*'
+              - Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !GetAtt PricesLogs.Arn
+  SilverDatabase:
+    Type: AWS::Glue::Database
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      CatalogId: !Ref AWS::AccountId
+      DatabaseInput:
+        Name: silver
+        LocationUri: !Sub 's3://${Lake}/silver/'
+  PricesLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/${AWS::StackName}-silver-prices'
+      RetentionInDays: 14
+  SilverPrices:
+    Type: AWS::Serverless::Function
+    DependsOn: SilverDatabase
+    Properties:
+      FunctionName: !Sub '${AWS::StackName}-silver-prices'
+      CodeUri: src/transformation/
+      Handler: silver_prices.handler
+      Role: !GetAtt SilverPipelineRole.Arn
+  GoldPipelineRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: GoldLayerAccess
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: s3:ListBucket
+                Resource: !GetAtt Lake.Arn
+                Condition:
+                  StringLike:
+                    s3:prefix:
+                      - 'silver/*'
+                      - 'gold/*'
+              - Effect: Allow
+                Action: s3:GetObject
+                Resource:
+                  - !Sub '${Lake.Arn}/silver/*'
+              - Effect: Allow
+                Action: [s3:GetObject, s3:PutObject, s3:AbortMultipartUpload]
+                Resource: !Sub '${Lake.Arn}/gold/*'
   FileLoader:
     Type: AWS::Serverless::Function
     Properties:
@@ -192,3 +344,5 @@ Outputs:
     Value: !GetAtt MockGateway.ApiEndpoint
   MockFunction:
     Value: !Ref MockApi
+  PricesFunction:
+    Value: !Ref SilverPrices
