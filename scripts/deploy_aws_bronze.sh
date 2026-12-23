@@ -16,3 +16,9 @@ sam deploy --template-file .aws-sam/build/template.yaml \
     --profile "$AWS_PROFILE" --region "$AWS_REGION" --stack-name fish-market-bronze \
     "${artifacts[@]}" --capabilities CAPABILITY_IAM --confirm-changeset \
     --no-fail-on-empty-changeset
+
+# The on-demand workflow reads one self-contained Python shell script.
+python3 scripts/package_glue.py
+bucket=$(aws cloudformation describe-stacks --stack-name fish-market-bronze \
+    --query "Stacks[0].Outputs[?OutputKey=='LakeBucket'].OutputValue | [0]" --output text)
+aws s3 cp .aws-sam/glue_job.py "s3://${bucket}/_artifacts/glue/glue_job.py"

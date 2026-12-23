@@ -1,0 +1,8 @@
+{
+  "app": "python -m src.infra.app",
+  "context": {
+    "prefix": "fish-market",
+    "environment": "dev",
+    "region": "eu-west-2"
+  }
+}

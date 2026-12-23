@@ -3,11 +3,17 @@
 import hashlib
 import json
 import os
+import re
 import time
 from datetime import date
 from decimal import Decimal
 
 import boto3
+
+
+DATABASE = os.environ.get("PRICES_DATABASE", "silver")
+if not re.fullmatch(r"[a-z][a-z0-9_]*", DATABASE):
+    raise ValueError("Invalid prices database name")
 
 
 def read(s3, bucket, key):
@@ -80,7 +86,7 @@ def create_sql(location, rows):
         values.append(
             f"({literal(fid)}, {literal(name)}, DECIMAL '{price}', DATE '{start}', {stop})"
         )
-    return f"""CREATE TABLE silver.prices
+    return f"""CREATE TABLE {DATABASE}.prices
     WITH (table_type='ICEBERG', is_external=false, location={literal(location)}, format='PARQUET')
     AS SELECT fish_id, fish, CAST(amount AS DECIMAL(12,2)) AS price_gbp, valid_from, valid_to
     FROM (VALUES {", ".join(values)}) AS prices(fish_id, fish, amount, valid_from, valid_to)"""
@@ -89,7 +95,7 @@ def create_sql(location, rows):
 def query(athena, bucket, sql):
     result = athena.start_query_execution(
         QueryString=sql,
-        WorkGroup="primary",
+        WorkGroup=os.environ.get("PRICES_WORKGROUP", "primary"),
         ResultConfiguration={
             "OutputLocation": f"s3://{bucket}/_metadata/athena/prices/"
         },
@@ -111,12 +117,12 @@ def query(athena, bucket, sql):
 COLUMNS = "fish_id, fish, price_gbp, valid_from, valid_to"
 OLD_PRICE = ("F07", "Salmon", "13.50", "2025-06-01", None)
 NEW_PRICE = ("F07", "Salmon", "14.00", "2025-06-01", None)
-UPDATE_PRICE = """UPDATE silver.prices
+UPDATE_PRICE = f"""UPDATE {DATABASE}.prices
 SET price_gbp = DECIMAL '14.00'
 WHERE fish_id = 'F07' AND valid_from = DATE '2025-06-01'
   AND valid_to IS NULL AND price_gbp = DECIMAL '13.50'"""
-SNAPSHOTS = """SELECT committed_at, snapshot_id, parent_id, operation
-FROM silver."prices$snapshots" ORDER BY committed_at"""
+SNAPSHOTS = f"""SELECT committed_at, snapshot_id, parent_id, operation
+FROM {DATABASE}."prices$snapshots" ORDER BY committed_at"""
 
 
 def results(athena, bucket, sql):
@@ -131,7 +137,9 @@ def results(athena, bucket, sql):
 
 def read_prices(athena, bucket, snapshot=None):
     version = "" if snapshot is None else f" FOR VERSION AS OF {int(snapshot)}"
-    sql = f"SELECT {COLUMNS} FROM silver.prices{version} ORDER BY fish_id, valid_from"
+    sql = (
+        f"SELECT {COLUMNS} FROM {DATABASE}.prices{version} ORDER BY fish_id, valid_from"
+    )
     return results(athena, bucket, sql)
 
 
@@ -171,12 +179,12 @@ def add_promotion(athena, bucket, columns, expected_rows):
         query(
             athena,
             bucket,
-            "ALTER TABLE silver.prices ADD COLUMNS (is_promotion BOOLEAN)",
+            f"ALTER TABLE {DATABASE}.prices ADD COLUMNS (is_promotion BOOLEAN)",
         )
     elif types["is_promotion"] != "boolean":
         raise ValueError("Expected a boolean is_promotion column")
     [(total, populated)] = results(
-        athena, bucket, "SELECT count(*), count(is_promotion) FROM silver.prices"
+        athena, bucket, f"SELECT count(*), count(is_promotion) FROM {DATABASE}.prices"
     )
     if int(total) != expected_rows or (created and int(populated)):
         raise ValueError("Unexpected row or promotion count after schema change")
@@ -195,17 +203,17 @@ def handler(event, context):
     athena = boto3.client("athena")
     created = False
     try:
-        table = glue.get_table(DatabaseName="silver", Name="prices")["Table"]
+        table = glue.get_table(DatabaseName=DATABASE, Name="prices")["Table"]
     except glue.exceptions.EntityNotFoundException:
         if event.get("action") in ("update_salmon", "add_promotion"):
             raise
         query(athena, bucket, create_sql(location, rows))
         created = True
-        table = glue.get_table(DatabaseName="silver", Name="prices")["Table"]
+        table = glue.get_table(DatabaseName=DATABASE, Name="prices")["Table"]
     if table["Parameters"].get("table_type", "").upper() != "ICEBERG" or table[
         "StorageDescriptor"
     ]["Location"].rstrip("/") != location.rstrip("/"):
-        raise ValueError("Unexpected silver.prices format or location")
+        raise ValueError(f"Unexpected {DATABASE}.prices format or location")
     actual = read_prices(athena, bucket)
     if event.get("action") == "update_salmon":
         return price_update(athena, bucket, str(event["snapshot_id"]), rows, actual)
@@ -223,7 +231,7 @@ def handler(event, context):
             athena, bucket, table["StorageDescriptor"]["Columns"], len(actual)
         )
     return {
-        "table": "silver.prices",
+        "table": f"{DATABASE}.prices",
         "status": status,
         "source": source,
         "rows": len(rows),

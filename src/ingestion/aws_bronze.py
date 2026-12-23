@@ -96,6 +96,10 @@ def inputs(lake, source, report, since, as_of):
         if not external:
             http.auth = GatewayAuth()
             http.max_redirects = 0
+        if report.get("retry_demo"):
+            if external:
+                raise ValueError("Retry demo requires the private mock")
+            http.params["retry_demo"] = "503"
         if as_of:
             http.params["until"] = (
                 datetime.strptime(as_of, "%Y-%m-%d").date().isoformat() + "T23:59:59"
@@ -208,7 +212,7 @@ def ingest(lake, source, report, as_of, verify_only):
     report["status"] = "SUCCESS"
 
 
-def run(source, as_of=None, verify_only=False):
+def run(source, as_of=None, verify_only=False, retry_demo=False):
     started = monotonic()
     lake = Lake()
     datasets = API_DATASETS if source == "api" else [Path(s).stem for s in SOURCES]
@@ -222,6 +226,8 @@ def run(source, as_of=None, verify_only=False):
         "records_read": dict.fromkeys(datasets, 0),
         "records_loaded": dict.fromkeys(datasets, 0),
     }
+    if retry_demo:
+        report["retry_demo"] = True
     try:
         ingest(lake, source, report, as_of, verify_only)
     finally:
@@ -236,4 +242,9 @@ def files_handler(event, context):
 
 
 def api_handler(event, context):
-    return run("api", event.get("as_of"), event.get("preview") is True)
+    return run(
+        "api",
+        event.get("as_of"),
+        event.get("preview") is True,
+        event.get("retry_demo") is True,
+    )

@@ -205,3 +205,21 @@ SELECT fish_id, fish, price_gbp, valid_from, valid_to
 FROM silver.prices
 ORDER BY fish_id, valid_from;
 ```
+
+## Decision 010 — Orchestrate the batch with AWS Glue Workflows
+
+Use one [Glue workflow](glue-workflow.md) to start the file and API loaders in parallel and gate silver on both successes. Keep the existing Lambda handlers and execute the DuckDB transformations in Glue Python shell jobs. This preserves the tested SQL and avoids provisioning a separate scheduler for the training pipeline. Each run writes its own S3 snapshots and publishes a report only after the stored gold database passes validation.
+
+The workflow is on demand. Each run incurs Glue job startup time and compute charges. The current dataset fits on one worker, and the pipeline retains snapshots per run.
+
+## Decision 011 — Use AWS CDK for infrastructure as code
+
+**Accepted for [Module 8](../modules/08-iac-and-cicd.md).** Use AWS CDK v2 with Python to define the fish market platform. Parameterise the resource name prefix, AWS Region and environment so the same code can provision separate `dev` and `demo` stacks. Default to London (`eu-west-2`).
+
+**Why CDK.** The platform already runs on AWS, and the team maintains the ingestion, transformation and test code in Python. CDK lets us reuse Python constructs for the six Glue jobs and test their dependencies and IAM permissions. It synthesises CloudFormation templates, so CloudFormation manages stack state. Terraform and OpenTofu offer broader provider support but would introduce a separate state backend and locking configuration for this AWS-only project.
+
+**Scope and trade-offs.** The CDK application will define the S3 lake layers, Lambda functions, API Gateway, Glue workflow and catalogue, least-privilege execution roles and budget alert. The team will need to maintain the CDK toolchain and bootstrap each target account and Region. Pull requests should run infrastructure tests and `cdk synth`, then review `cdk diff` for resource replacements and permission changes before deployment.
+
+**Transition.** The existing [SAM template](../template.yaml) remains the source of truth for the live `fish-market-bronze` stack. Validate CDK in an isolated environment first. Before transferring ownership, review the migration plan for each resource and preserve the existing lake bucket, data and Iceberg metadata. Each live resource should have one managing stack.
+
+**Implementation.** The [CDK platform guide](cdk-platform.md) describes the Python stack, its access boundaries, the monthly AWS budget and how to synthesise isolated environments. The SAM deployment remains independent.

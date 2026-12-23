@@ -39,3 +39,8 @@ metastore_db/
 
 # AWS SAM build artifacts
 /.aws-sam/
+
+# AWS CDK synthesis and Lambda dependency staging
+/cdk.out/
+/.cdk-build/
+/cdk.context.json
