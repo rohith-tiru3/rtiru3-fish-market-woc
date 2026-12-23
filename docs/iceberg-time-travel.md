@@ -57,3 +57,21 @@ ORDER BY valid_from;
 | 2025-06-01 | NULL | 13.50 | 14.00 |
 
 The pipeline compared the complete historical result with bronze and the complete current result with the expected one-row change. All 18 other rows matched. The bronze file is unchanged. For a reproducible post-update comparison after future edits, add `FOR VERSION AS OF 7967910654902850943` after the second query's table name. Both historical reads require the relevant snapshots to be retained.
+
+## 5. Schema evolution
+
+After deploying the updated silver Lambda, invoke it with `{"action":"add_promotion"}`. The pipeline checks the existing table and skips the DDL if the Boolean column already exists.
+
+```sql
+ALTER TABLE silver.prices ADD COLUMNS (is_promotion BOOLEAN);
+```
+
+Iceberg updates the schema in metadata. Existing data files lack the new field, so old rows read as `NULL` (promotion status unknown). A value of `FALSE` means a confirmed regular price. The migration leaves existing prices unchanged and does not backfill a default.
+
+```sql
+SELECT count(*) AS total_rows,
+       count(*) - count(is_promotion) AS null_promotions
+FROM silver.prices;
+```
+
+The expected first-run result for the training table is 19 rows and 19 nulls. This result awaits live verification. The Lambda checks the row count and returns both counts on each run.

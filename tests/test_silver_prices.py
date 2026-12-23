@@ -8,6 +8,28 @@ from src.transformation.silver_prices import create_sql, parse_prices
 
 
 class PriceTests(unittest.TestCase):
+    def test_promotion_migration(self):
+        from unittest.mock import patch
+        from src.transformation import silver_prices as prices
+
+        with (
+            patch.object(prices, "results", return_value=[("19", "0")]) as counts,
+            patch.object(prices, "query") as execute,
+        ):
+            result = prices.add_promotion(None, "lake", [], 19)
+            self.assertEqual(result["null_promotions"], 19)
+            counts.return_value = [("19", "1")]
+            columns = [{"Name": "is_promotion", "Type": "boolean"}]
+            result = prices.add_promotion(None, "lake", columns, 19)
+            self.assertEqual(result["null_promotions"], 18)
+            with self.assertRaises(ValueError):
+                prices.add_promotion(None, "lake", columns, 20)
+            execute.assert_called_once_with(
+                None,
+                "lake",
+                "ALTER TABLE silver.prices ADD COLUMNS (is_promotion BOOLEAN)",
+            )
+
     def test_source(self):
         rows = parse_prices(Path("data/reference/price_list.json").read_bytes())
         self.assertEqual(len(rows), 19)

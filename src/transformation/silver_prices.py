@@ -164,6 +164,29 @@ def price_update(athena, bucket, before, rows, actual):
     }
 
 
+def add_promotion(athena, bucket, columns, expected_rows):
+    types = {c["Name"].lower(): c["Type"].lower() for c in columns}
+    created = "is_promotion" not in types
+    if created:
+        query(
+            athena,
+            bucket,
+            "ALTER TABLE silver.prices ADD COLUMNS (is_promotion BOOLEAN)",
+        )
+    elif types["is_promotion"] != "boolean":
+        raise ValueError("Expected a boolean is_promotion column")
+    [(total, populated)] = results(
+        athena, bucket, "SELECT count(*), count(is_promotion) FROM silver.prices"
+    )
+    if int(total) != expected_rows or (created and int(populated)):
+        raise ValueError("Unexpected row or promotion count after schema change")
+    return {
+        "status": "COLUMN_ADDED" if created else "COLUMN_VERIFIED",
+        "rows": int(total),
+        "null_promotions": int(total) - int(populated),
+    }
+
+
 def handler(event, context):
     bucket = os.environ["LAKE_BUCKET"]
     location = f"s3://{bucket}/silver/prices/"
@@ -174,7 +197,7 @@ def handler(event, context):
     try:
         table = glue.get_table(DatabaseName="silver", Name="prices")["Table"]
     except glue.exceptions.EntityNotFoundException:
-        if event.get("action") == "update_salmon":
+        if event.get("action") in ("update_salmon", "add_promotion"):
             raise
         query(athena, bucket, create_sql(location, rows))
         created = True
@@ -195,6 +218,10 @@ def handler(event, context):
         if not parent or read_prices(athena, bucket, parent) != rows:
             raise ValueError("Cannot verify the source snapshot")
         status = "VERIFIED_WITH_PRICE_UPDATE"
+    if event.get("action") == "add_promotion":
+        return add_promotion(
+            athena, bucket, table["StorageDescriptor"]["Columns"], len(actual)
+        )
     return {
         "table": "silver.prices",
         "status": status,
