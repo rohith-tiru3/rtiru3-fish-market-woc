@@ -36,3 +36,6 @@ metastore_db/
 .DS_Store
 .idea/
 .vscode/
+
+# AWS SAM build artifacts
+/.aws-sam/

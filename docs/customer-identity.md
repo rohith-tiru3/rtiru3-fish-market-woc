@@ -62,3 +62,25 @@ FROM resolved_sales
 WHERE name_matches > 1
 ORDER BY csv_row;
 ```
+
+## Silver sales results
+
+The [silver transformation](../src/transformation/silver_sales.sql) builds its lookup evidence before rejecting invalid lines. It retains one copy of each exact duplicate because repetition cannot change the distinct matches. Each fallback reuses the SHA-256 ID of a matching normalised email. Conflicting evidence goes to quarantine.
+
+| Match method | Accepted lines |
+|---|---:|
+| Email | 16,395 |
+| Phone | 493 |
+| Name and postcode | 5 |
+| Same order | 4 |
+| Unresolved | 4 |
+| Total | 16,901 |
+
+The 16,897 resolved lines represent 899 distinct IDs. Source records 2806, 4706, 7393 and 8232 retain a null customer ID and contribute to revenue. The [parity test](../tests/test_silver_sales.py) compares both the ID and match method for every accepted source record with the Module 3 query.
+
+```sql
+SELECT match_method, count(*) AS sales_lines, count(customer_id) AS resolved_lines
+FROM silver.sales
+GROUP BY match_method
+ORDER BY sales_lines DESC;
+```

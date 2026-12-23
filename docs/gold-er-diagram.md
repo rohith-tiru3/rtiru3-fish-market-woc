@@ -1,5 +1,7 @@
 # Fish market gold star schema
 
+See the [Gold data dictionary](gold-data-dictionary.md) for column definitions, types and null counts.
+
 The sales and review stars share calendar, customer and fish dimensions. Store and channel apply only to sales. A review has no order reference, so comparing sales with ratings requires aggregating each fact separately to a common level such as calendar month and fish ID.
 
 ## fact_sales
@@ -155,3 +157,48 @@ erDiagram
 ## Differences from the suggested model
 
 The [suggested model](target_model.md) assumes one fish type per order. That holds for this cleaned extract. A separate line key also allows repeated purchases of the same fish within an order. The customer dimension limits contact details in general reporting. ISO year prevents mixing weeks across calendar years. Product origin, certification and unit support sourcing and quantity analysis, while store district and opening date support regional and store-age comparisons.
+
+## Build and inspect the local gold database
+
+Run from the repository root after local file and API ingestion.
+
+```sh
+.venv/bin/python -m src.transformation.gold
+.venv/bin/python -m unittest tests.test_gold
+duckdb lake/gold/market.duckdb
+```
+
+The [runner](../src/transformation/gold.py) replays the silver sales contract in memory against the committed bronze files. It verifies review page checksums and keeps the latest ingested record per review ID across successful API batches. The [SQL](../src/transformation/gold.sql) publishes both stars together. No raw contact fields or review text are copied into the gold database.
+
+The training snapshot contains 731 dates, 3 stores, 3 channels, 19 fish price periods plus Unspecified, and 1,486 customer rows including Unknown. The 900 identified customers include one seen only in reviews. Key 0 covers four unresolved sales lines and, separately in the fish dimension, 146 reviews without a named product. Address history starts at first activity. Before an address is known, the district remains null. A later walk-in with no address preserves the last known version.
+
+This is a full refresh. Integer version keys are deterministic for unchanged inputs but can be renumbered by backdated records. Use business IDs across refreshes. Same-day conflicting addresses, missing dimension matches and overlapping prices stop publication for investigation. Correct the upstream input and rerun. Silver sales quarantine is applied before this step.
+
+```sql
+SELECT fish_id, list_price_gbp, valid_from, valid_to, is_current
+FROM gold.dim_fish
+WHERE fish_id = 'F05'
+ORDER BY valid_from;
+
+SELECT count(*) AS sales_lines, sum(line_total_gbp) AS net_sales_gbp
+FROM gold.fact_sales;
+
+SELECT count(*) AS reviews, countif(fish_key = 0) AS unspecified_fish
+FROM gold.fact_reviews;
+```
+
+The verified build produced 16,901 sales lines, £725,115.99 in signed revenue and 1,800 reviews.
+
+## Gold data quality checks
+
+The [validator](../src/quality/gold.py) runs inside the refresh transaction. A failed check rolls back publication and reports the affected columns and failure counts. Run it independently in read-only mode against the local database or run the [failure cases](../tests/test_gold_quality.py) and end-to-end tests against fixtures.
+
+```sh
+.venv/bin/python -m src.quality.gold
+.venv/bin/python -m unittest tests.test_gold_quality tests.test_gold
+```
+
+- Each of the seven primary keys must be unique and non-null. An order ID may appear on several lines.
+- Channel labels must be `walk_in`, `online` or `phone`.
+- All five sales and three review foreign keys must match dimension rows. A zero key must resolve to an actual dimension member.
+- Each signed line total must equal the charged unit price times quantity after the percentage discount, rounded once to pennies. The check includes refunds and rejects missing totals.

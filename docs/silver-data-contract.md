@@ -105,3 +105,44 @@ For this snapshot, reconcile **17,005 raw = 16,901 accepted + 3 rejected + 101 e
 | Recalculated totals differing from `line_total_gbp` | 0 |
 
 The [raw profile](profiling.md) includes duplicate refunds and retains out-of-period lines in its arithmetic comparison. The silver benchmark excludes both. Recalculate the counts for new batches while keeping the integrity and reconciliation tests.
+
+## Run the local silver pipeline
+
+From the repository root, after local bronze file ingestion, run the [Python runner](../src/transformation/silver_sales.py). It executes the [DuckDB transformation](../src/transformation/silver_sales.sql). The verified run used DuckDB 2.0.1.
+
+```sh
+.venv/bin/python src/transformation/silver_sales.py --start 2024-01-01 --end 2025-12-31
+.venv/bin/python -m unittest tests.test_silver_sales
+duckdb lake/silver/sales/sales.duckdb
+```
+
+The runner selects the latest successfully committed local file for each dataset, verifies its SHA-256 checksum and checks the sales count against the manifest. It replaces the four local tables in one transaction. Use this for complete sales snapshots. An incremental input would replace prior sales. Keep the database private because it contains customer details and rejected payloads. This command leaves AWS unchanged.
+
+Inspect the result in DuckDB.
+
+```sql
+SELECT count(*) AS accepted, sum(is_refund) AS refunds,
+       sum(total_corrected) AS corrections, sum(price_mismatch) AS price_warnings,
+       sum(line_total_gbp) AS signed_total_gbp
+FROM silver.sales;
+
+SELECT reasons, count(*) AS rejected FROM silver.sales_rejected GROUP BY reasons;
+SELECT count(*) AS extra_copies FROM silver.sales_duplicates;
+SELECT * FROM silver.fish_aliases ORDER BY input_name;
+```
+
+The local bronze run matched every count and amount in the acceptance table above. Four accepted lines have unresolved identities and remain in revenue totals. The 106 price warnings compare charges against the original bronze price periods. The separate Iceberg salmon update exercise does not change this reference.
+
+### Audit quarantine
+
+Before committing, the runner checks both the total count and the identity of every source line across accepted, rejected and duplicate records. A missing outcome fails the transaction even if an extra copy elsewhere balances the count. A rejection without a raw payload, timestamp or nonempty list of `CODE:field` reasons also fails the transaction. The last committed snapshot remains available on failure.
+
+Inspect each violation without displaying customer contact details. A line can have several reasons, so count rejected lines directly from `silver.sales_rejected` before expanding the list.
+
+```sql
+SELECT source_row_number, raw_payload ->> 'Order ID' AS order_id,
+       raw_payload ->> 'Order Date' AS original_date,
+       unnest(reasons) AS violation
+FROM silver.sales_rejected
+ORDER BY source_row_number;
+```
