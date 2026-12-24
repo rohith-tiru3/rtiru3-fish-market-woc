@@ -53,12 +53,34 @@ aws s3 cp "s3://$bucket/_metadata/run_reports/workflow/$run.json" -
 
 Use the report as the publication signal. A run may have written intermediate files even when a later job failed. Inspect the failed job in Glue and its CloudWatch logs. Start the workflow again after the issue is resolved. The loaders skip unchanged inputs and the new run reads previous committed review pages.
 
+## Logical run date
+
+See [Backfill and idempotency](backfill.md) for the range command and verified results.
+
+Pass `logical_date` as a Glue workflow run property in strict `YYYY-MM-DD` format. All six jobs read the same workflow run. An explicit date is used exactly as supplied. If omitted, the workflow start time in Europe/London determines the month and day. Even years map to 2024 and odd years to 2025 for the training fixtures. This keeps 29 February valid and prevents jobs crossing midnight from changing the date.
+
+```bash
+aws glue start-workflow-run --profile rtiru-solirius --region eu-west-2 \
+  --name fish-market-bronze-pipeline \
+  --run-properties '{"logical_date":"2024-07-06"}'
+```
+
+The logical date determines partitions and labels the run. It does not filter the sales snapshot or impose a review cutoff. Each loader receives the date in its Lambda event. New bronze files and manifests use `ingest_date=YYYY-MM-DD`. Unchanged source bytes stay in their original partition. Direct Lambda invocations without a logical date retain the UTC ingestion-date default.
+
+Each stage records `logical_date` and keeps real execution timestamps separately. Downstream jobs reject inconsistent stage dates. The S3 report key still uses the workflow run ID, so historical reports remain readable with the exporter. The review watermark advances only from committed review timestamps. A replay with an earlier logical date cannot rewind it.
+
+### Dated run verification
+
+On 24 December 2026 the London workflow completed all six stages for logical date `2024-07-06`. Both ingestion jobs returned `NO_CHANGE`. The review watermark remained `2025-12-31T19:25:00`. The report confirmed 16,901 sales lines, 1,800 reviews and £725,115.99 in net sales. The logical date was present in every stage result and the published report.
+
+Run ID `wr_1e9e144897c0ceaec23ff734bd614c67f190f2a82959094594c9002decf8ae57`.
+
 ## Storage and isolation
 
 Each job has its own execution role. Only one workflow run can be active at a time. AWS supplies the [workflow run ID](https://docs.aws.amazon.com/glue/latest/dg/workflow-run-properties-code.html) used in the S3 keys.
 
-- `silver/sales/workflow/<run-id>/` contains the restricted sales database, deduplicated review snapshot and reference files.
-- `gold/workflow/<run-id>/market.duckdb` contains the gold stars and reporting views.
+- `silver/sales/workflow/logical_date=YYYY-MM-DD/<run-id>/` contains the restricted sales database, deduplicated review snapshot and reference files.
+- `gold/workflow/logical_date=YYYY-MM-DD/<run-id>/market.duckdb` contains the gold stars and reporting views.
 - `_metadata/workflow/<run-id>/` contains stage results.
 - `_metadata/run_reports/workflow/<run-id>.json` identifies the validated gold snapshot.
 
@@ -150,3 +172,62 @@ The [exporter](../scripts/export_glue_run.py) reads the stack outputs, Glue atte
 ```
 
 The command writes Excel and Markdown files under `output/`, which Git ignores. Use `--output` to select a different directory. The Excel workbook contains Summary, Job attempts, Ingestion, Row counts and Evidence sheets. The export numbers attempts from 1 for readability. It includes the error message from failed attempts, so review the report before sharing.
+
+## Failure alerts
+
+All six stages use the same [Glue entry point](../src/orchestration/glue_job.py). After argument parsing, an exception during date lookup or stage execution writes one JSON alert to standard error and re-raises the exception. A missing logical date means date lookup failed. The alert omits exception messages and payloads. Treat the separate traceback as restricted.
+
+An alert identifies a failed **attempt**. Check the workflow run ID in Glue for retries and final status before restarting a job. A worker killed by a timeout or a startup failure can bypass the Python handler. Check Glue job history for those failures.
+
+### Local demonstration
+
+Run the [packaged job test](../tests/test_glue_alert.py) from the repository root. It simulates a Lambda failure with HTTP 503, checks that the exception propagates and prints the captured alert. No live jobs are started.
+
+```bash
+python -m unittest tests.test_glue_alert.AlertTests.test_failed_attempt
+```
+
+Captured output from the local demonstration, formatted for readability
+
+```json
+{
+  "event": "glue_task_failed",
+  "severity": "ERROR",
+  "status": "FAILED",
+  "timestamp": "2026-12-24T10:39:54.299945+00:00",
+  "workflow": "demo",
+  "workflow_run_id": "wr_demo",
+  "stage": "ingest_api",
+  "logical_date": "2024-07-06",
+  "error_type": "RuntimeError"
+}
+```
+
+### Find alerts in London
+
+After deploying the updated Glue script, search the Python shell error logs in CloudWatch. Use the workflow run ID to correlate the alert with the job history. A failed workflow may never reach `publish_report`.
+
+```bash
+aws logs tail /aws-glue/python-jobs/error \
+  --profile rtiru-solirius --region eu-west-2 --since 24h \
+  --filter-pattern '"glue_task_failed"'
+```
+
+## Run summary
+
+The final task, `publish_report`, saves a compact `summary` inside the existing S3 report at `_metadata/run_reports/workflow/<workflow-run-id>.json`. The [example summary](run-summary-example.json) comes from a local integration run with simulated AWS services. The Excel and Markdown exporter reads this section when present.
+
+- **Bronze** counts sales lines and committed review records before deduplication. Replays can read the entire snapshot while loading zero new rows. Reference files and API lookup counts remain in the ingestion details.
+- **Silver** separates accepted sales, duplicates, rejected lines and deduplicated reviews.
+- **Gold** lists the five dimensions and two facts separately. Adding their counts would mix different business entities.
+- **Tests** counts seven combined key checks, eight relationships, valid channels, line totals and two silver-to-gold count comparisons. The checksum is a prerequisite.
+- **Duration** measures seconds from the earliest recorded loader start to report creation, including the time between stages.
+
+If a data check fails, `run_tests` writes the pass and failure counts and reasons to `_metadata/workflow/<workflow-run-id>/run_tests.json` before raising an error. Glue skips publication. Earlier execution failures may have no test results. Use the failure logs in that case.
+
+To read the summary, set `LAKE_BUCKET` and `RUN_ID` to the bucket name and workflow run ID.
+
+```bash
+aws s3 cp "s3://${LAKE_BUCKET}/_metadata/run_reports/workflow/${RUN_ID}.json" - \
+  --profile rtiru-solirius --region eu-west-2 | jq '.summary'
+```

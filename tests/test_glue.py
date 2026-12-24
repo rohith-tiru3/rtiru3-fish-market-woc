@@ -8,7 +8,7 @@ from unittest.mock import Mock
 import yaml
 
 from scripts.package_glue import package
-from src.orchestration.glue_job import Run
+from src.orchestration.glue_job import Run, logical_date_for
 
 
 class WorkflowTests(unittest.TestCase):
@@ -21,6 +21,11 @@ class WorkflowTests(unittest.TestCase):
             for name, r in resources.items()
             if r["Type"] == "AWS::Glue::Job"
         }
+        for name in jobs:
+            self.assertEqual(
+                resources[name]["Properties"]["DefaultArguments"]["--workflow"],
+                "MarketWorkflow",
+            )
         api = resources["ApiJob"]["Properties"]
         self.assertEqual(api["MaxRetries"], "2")
         self.assertEqual(api["DefaultArguments"]["--retry_delay"], "15")
@@ -57,6 +62,35 @@ class WorkflowTests(unittest.TestCase):
             },
         )
 
+    def test_workflow_calendar(self):
+        from datetime import datetime
+
+        glue = Mock()
+        props = {}
+        glue.get_workflow_run.return_value = {
+            "Run": {
+                "WorkflowRunProperties": props,
+                "StartedOn": datetime.fromisoformat("2026-07-05T23:30:00+00:00"),
+            }
+        }
+        self.assertEqual(logical_date_for(glue, "pipeline", "run"), "2024-07-06")
+        props["logical_date"] = "2024-02-29"
+        self.assertEqual(logical_date_for(glue, "pipeline", "run"), "2024-02-29")
+        for invalid in ("2025-02-29", "20240706", "../../bad", ""):
+            props["logical_date"] = invalid
+            with self.assertRaises(ValueError):
+                logical_date_for(glue, "pipeline", "run")
+
+    def test_reject_mismatched_stage_date(self):
+        from io import BytesIO
+
+        s3 = Mock()
+        s3.get_object.return_value = {"Body": BytesIO(b'{"logical_date":"2024-07-05"}')}
+        run = Run(s3, "bucket", "test", None, "2024-07-06")
+        with self.assertRaisesRegex(ValueError, "Logical date mismatch"):
+            run.publish_report()
+        s3.put_object.assert_not_called()
+
     def test_package(self):
         source = package()
         compile(source, "glue_job.py", "exec")
@@ -67,7 +101,7 @@ class WorkflowTests(unittest.TestCase):
         client = Mock()
         client.invoke.return_value = {"StatusCode": 200, "FunctionError": "Unhandled"}
         with tempfile.TemporaryDirectory() as tmp:
-            run = Run(Mock(), "bucket", "test", Path(tmp))
+            run = Run(Mock(), "bucket", "test", Path(tmp), "2024-07-06")
             with self.assertRaisesRegex(RuntimeError, "invocation failed"):
                 run.ingest("ingest_api", client, "mock")
             run.s3.put_object.assert_not_called()

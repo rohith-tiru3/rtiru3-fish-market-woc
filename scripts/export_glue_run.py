@@ -52,6 +52,7 @@ def tables(workflow, bucket, report, jobs):
     api = [j for j in jobs if j["JobName"].endswith("-ingest_api")]
     metrics = [
         ["Workflow", workflow],
+        ["Logical date", report.get("logical_date", "Not recorded")],
         ["Date (UTC)", start.astimezone(timezone.utc).date().isoformat()],
         [
             "Successful jobs",
@@ -107,10 +108,25 @@ def tables(workflow, bucket, report, jobs):
                     loader["records_loaded"][dataset],
                 ]
             )
-    counts = [["Silver", key, n] for key, n in report["bronze_to_silver"].items()]
-    counts.extend(
-        ["Gold", key, n] for key, n in report["silver_to_gold"]["rows"].items()
-    )
+    if "summary" in report:
+        summary = report["summary"]
+        metrics.extend([f"Tests {key}", n] for key, n in summary["tests"].items())
+        counts = [
+            [layer.title(), table, n]
+            for layer, rows in summary["rows"].items()
+            for table, n in rows.items()
+        ]
+    else:
+        silver = report["bronze_to_silver"]
+        counts = [["Bronze", "sales", silver["source_lines"]]]
+        counts.extend(
+            ["Silver", key, n]
+            for key, n in silver.items()
+            if isinstance(n, int) and key != "source_lines"
+        )
+        counts.extend(
+            ["Gold", key, n] for key, n in report["silver_to_gold"]["rows"].items()
+        )
     return [
         ("Summary", ["Metric", "Value"], metrics, [51, 39]),
         (

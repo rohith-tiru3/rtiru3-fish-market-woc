@@ -33,10 +33,12 @@ def handler(event, context):
         return reply(200, {"status": "ok"})
     if endpoint not in FIXTURES:
         return reply(404, {"error": "Unknown endpoint"})
-    if random.random() < float(os.environ.get("FAILURE_RATE", "0.05")):
+    params = event.get("queryStringParameters") or {}
+    if params.get("retry_demo") == "503" or random.random() < float(
+        os.environ.get("FAILURE_RATE", "0.05")
+    ):
         return reply(503, {"error": "Service temporarily unavailable, please retry"})
 
-    params = event.get("queryStringParameters") or {}
     raw = (
         boto3.client("s3")
         .get_object(

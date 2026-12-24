@@ -4,7 +4,7 @@ import base64
 import hashlib
 import json
 import os
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 from time import monotonic
 from urllib.parse import urlsplit
@@ -96,6 +96,10 @@ def inputs(lake, source, report, since, as_of):
         if not external:
             http.auth = GatewayAuth()
             http.max_redirects = 0
+        if report.get("retry_demo"):
+            if external:
+                raise ValueError("Retry demo requires the private mock")
+            http.params["retry_demo"] = "503"
         if as_of:
             http.params["until"] = (
                 datetime.strptime(as_of, "%Y-%m-%d").date().isoformat() + "T23:59:59"
@@ -149,7 +153,7 @@ def ingest(lake, source, report, as_of, verify_only):
             lake.save(WATERMARK, mark, overwrite=True)
     since = mark["posted_at"] if mark and not verify_only else None
     batch_id = report["batch_id"]
-    partition = f"ingest_date={report['started_at'][:10]}/batch_id={batch_id}"
+    partition = f"ingest_date={report['logical_date']}/batch_id={batch_id}"
     pending = []
     latest = None
     for dataset, origin, name, data, count, stamp in inputs(
@@ -191,6 +195,7 @@ def ingest(lake, source, report, as_of, verify_only):
         "status": "SUCCESS",
         "batch_id": batch_id,
         "started_at": report["started_at"],
+        "logical_date": report["logical_date"],
         "retries": report["retries"],
         "reviews_since": since,
         "reviews_max_posted_at": latest,
@@ -208,8 +213,16 @@ def ingest(lake, source, report, as_of, verify_only):
     report["status"] = "SUCCESS"
 
 
-def run(source, as_of=None, verify_only=False):
+def run(source, as_of=None, verify_only=False, retry_demo=False, logical_date=None):
     started = monotonic()
+    now = datetime.now(timezone.utc)
+    if logical_date is None:
+        logical_date = now.date().isoformat()
+    if (
+        not isinstance(logical_date, str)
+        or date.fromisoformat(logical_date).isoformat() != logical_date
+    ):
+        raise ValueError("Expected logical_date in YYYY-MM-DD format")
     lake = Lake()
     datasets = API_DATASETS if source == "api" else [Path(s).stem for s in SOURCES]
     batch_id = str(uuid4())
@@ -217,11 +230,14 @@ def run(source, as_of=None, verify_only=False):
         "batch_id": batch_id,
         "source_type": source,
         "status": "FAILED",
-        "started_at": datetime.now(timezone.utc).isoformat(),
+        "started_at": now.isoformat(),
+        "logical_date": logical_date,
         "retries": 0,
         "records_read": dict.fromkeys(datasets, 0),
         "records_loaded": dict.fromkeys(datasets, 0),
     }
+    if retry_demo:
+        report["retry_demo"] = True
     try:
         ingest(lake, source, report, as_of, verify_only)
     finally:
@@ -232,8 +248,14 @@ def run(source, as_of=None, verify_only=False):
 
 
 def files_handler(event, context):
-    return run("files")
+    return run("files", logical_date=event.get("logical_date"))
 
 
 def api_handler(event, context):
-    return run("api", event.get("as_of"), event.get("preview") is True)
+    return run(
+        "api",
+        event.get("as_of"),
+        event.get("preview") is True,
+        event.get("retry_demo") is True,
+        logical_date=event.get("logical_date"),
+    )

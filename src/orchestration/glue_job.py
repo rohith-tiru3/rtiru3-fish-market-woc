@@ -6,22 +6,39 @@ import json
 import sys
 import tempfile
 import time
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
+from zoneinfo import ZoneInfo
 from pathlib import Path
 
 import boto3
 from botocore.config import Config
 
 
+def logical_date_for(glue, workflow, run_id):
+    """Use the same workflow clock for parallel jobs and delayed retries."""
+    run = glue.get_workflow_run(Name=workflow, RunId=run_id, IncludeGraph=False)["Run"]
+    props = run.get("WorkflowRunProperties", {})
+    if "logical_date" in props:
+        value = props["logical_date"]
+        if date.fromisoformat(value).isoformat() != value:
+            raise ValueError("Expected logical_date in YYYY-MM-DD format")
+        return value
+    # Map the London start date into the two fixture years, preserving leap days.
+    day = run["StartedOn"].astimezone(ZoneInfo("Europe/London")).date()
+    return day.replace(year=2024 + day.year % 2).isoformat()
+
+
 class Run:
-    def __init__(self, s3, bucket, run_id, folder):
+    def __init__(self, s3, bucket, run_id, folder, logical_date):
         self.s3 = s3
         self.bucket = bucket
         self.id = run_id
         self.folder = folder
+        self.logical_date = logical_date
+        partition = f"logical_date={logical_date}/{run_id}"
         self.metadata = f"_metadata/workflow/{run_id}"
-        self.silver = f"silver/sales/workflow/{run_id}"
-        self.gold = f"gold/workflow/{run_id}/market.duckdb"
+        self.silver = f"silver/sales/workflow/{partition}"
+        self.gold = f"gold/workflow/{partition}/market.duckdb"
 
     def read(self, key):
         return self.s3.get_object(Bucket=self.bucket, Key=key)["Body"].read()
@@ -30,9 +47,13 @@ class Run:
         self.s3.put_object(Bucket=self.bucket, Key=key, Body=data)
 
     def result(self, stage):
-        return json.loads(self.read(f"{self.metadata}/{stage}.json"))
+        result = json.loads(self.read(f"{self.metadata}/{stage}.json"))
+        if result["logical_date"] != self.logical_date:
+            raise ValueError(f"Logical date mismatch for {stage}")
+        return result
 
     def save(self, stage, result):
+        result = {**result, "logical_date": self.logical_date}
         self.write(f"{self.metadata}/{stage}.json", json.dumps(result).encode())
         print(json.dumps({"stage": stage, "run_id": self.id, **result}))
 
@@ -52,10 +73,13 @@ class Run:
         self.ingest("ingest_api", client, function, attempt, demo)
 
     def ingest(self, stage, client, function, attempt=1, demo=False):
+        event = {"logical_date": self.logical_date}
+        if demo:
+            event["retry_demo"] = True
         response = client.invoke(
             FunctionName=function,
             InvocationType="RequestResponse",
-            Payload=b'{"retry_demo":true}' if demo else b"{}",
+            Payload=json.dumps(event).encode(),
         )
         if response.get("FunctionError") or response["StatusCode"] != 200:
             # Report only the error category. Lambda payloads may contain request URLs.
@@ -68,6 +92,8 @@ class Run:
                 f"{stage} Lambda invocation failed{detail}, attempt {attempt}"
             )
         report = json.load(response["Payload"])
+        if report.get("logical_date") != self.logical_date:
+            raise ValueError(f"{stage} did not honour the workflow date")
         if report["status"] not in ("SUCCESS", "NO_CHANGE"):
             raise RuntimeError(f"{stage} returned {report['status']}")
         if stage == "ingest_api":
@@ -76,6 +102,7 @@ class Run:
         self.save(stage, report)
 
     def download_bronze(self):
+        review_rows = 0
         # Reconstruct the local manifest layout, including historic incremental review pages.
         pages = self.s3.get_paginator("list_objects_v2").paginate(
             Bucket=self.bucket, Prefix="_metadata/manifests/"
@@ -92,6 +119,8 @@ class Run:
                     source = batch["source_type"]
                     if source == "api" and entry["dataset"] != "reviews":
                         continue
+                    if source == "api":
+                        review_rows += entry["record_count"]
                     path = entry["destination"]
                     if (
                         not path.startswith(f"bronze/{source}/")
@@ -104,13 +133,14 @@ class Run:
                 manifest = self.folder / key
                 manifest.parent.mkdir(parents=True, exist_ok=True)
                 manifest.write_text(json.dumps(batch))
+        return review_rows
 
     def bronze_to_silver(self):
         import duckdb
         from src.transformation.gold import latest_reviews
         from src.transformation.silver_sales import bronze_files, build
 
-        self.download_bronze()
+        review_rows = self.download_bronze()
         files, expected = bronze_files(self.folder)
         reviews = latest_reviews(self.folder)
         database = self.folder / "sales.duckdb"
@@ -122,7 +152,12 @@ class Run:
             self.write(f"{self.silver}/{files[name].name}", files[name].read_bytes())
         self.save(
             "bronze_to_silver",
-            {"source_lines": expected, **counts, "reviews": len(reviews)},
+            {
+                "source_lines": expected,
+                "source_reviews": review_rows,
+                **counts,
+                "reviews": len(reviews),
+            },
         )
 
     def silver_to_gold(self):
@@ -148,7 +183,7 @@ class Run:
 
     def run_tests(self):
         import duckdb
-        from src.quality.gold import validate_gold
+        from src.quality.gold import gold_checks
 
         data = self.read(self.gold)
         digest = hashlib.sha256(data).hexdigest()
@@ -158,20 +193,29 @@ class Run:
         path.write_bytes(data)
         silver = self.result("bronze_to_silver")
         with duckdb.connect(str(path), read_only=True) as db:
-            validate_gold(db)
+            checks = list(gold_checks(db))
             for source, fact in (("sales", "fact_sales"), ("reviews", "fact_reviews")):
-                if (
-                    db.execute(f"SELECT count(*) FROM gold.{fact}").fetchone()[0]
-                    != silver[source]
-                ):
-                    raise ValueError(f"Count mismatch for {fact}")
+                rows = db.execute(f"SELECT count(*) FROM gold.{fact}").fetchone()[0]
+                checks.append(
+                    None if rows == silver[source] else f"Count mismatch for {fact}"
+                )
             revenue = db.execute(
                 "SELECT sum(line_total_gbp) FROM gold.fact_sales"
             ).fetchone()[0]
+        failures = [message for message in checks if message]
         self.save(
             "run_tests",
-            {"status": "PASSED", "sha256": digest, "net_sales_gbp": str(revenue)},
+            {
+                "status": "FAILED" if failures else "PASSED",
+                "sha256": digest,
+                "net_sales_gbp": str(revenue),
+                "passed": len(checks) - len(failures),
+                "failed": len(failures),
+                "failures": failures,
+            },
         )
+        if failures:
+            raise ValueError("Gold validation failed\n" + "\n".join(failures))
 
     def publish_report(self):
         stages = {
@@ -187,6 +231,7 @@ class Run:
         tests = stages["run_tests"]
         if (
             tests["status"] != "PASSED"
+            or tests["failed"] != 0
             or tests["sha256"] != stages["silver_to_gold"]["sha256"]
         ):
             raise ValueError("Gold has not passed validation")
@@ -195,10 +240,28 @@ class Run:
             for name in ("ingest_files", "ingest_api")
         )
         elapsed = datetime.now(timezone.utc) - started
-        report = {
-            "workflow_run_id": self.id,
-            "gold_key": self.gold,
+        silver = stages["bronze_to_silver"]
+        summary = {
+            "rows": {
+                "bronze": {
+                    "sales": silver["source_lines"],
+                    "reviews": silver["source_reviews"],
+                },
+                "silver": {
+                    k: silver[k]
+                    for k in ("sales", "sales_duplicates", "sales_rejected", "reviews")
+                },
+                "gold": stages["silver_to_gold"]["rows"],
+            },
+            "tests": {"passed": tests["passed"], "failed": tests["failed"]},
             "duration_seconds": round(elapsed.total_seconds(), 2),
+        }
+        report = {
+            "summary": summary,
+            "workflow_run_id": self.id,
+            "logical_date": self.logical_date,
+            "gold_key": self.gold,
+            "duration_seconds": summary["duration_seconds"],
             **stages,
         }
         self.write(
@@ -210,15 +273,43 @@ class Run:
 
 def main():
     parser = argparse.ArgumentParser()
-    for key in ("WORKFLOW_RUN_ID", "bucket", "stage"):
+    for key in ("WORKFLOW_RUN_ID", "bucket", "stage", "workflow"):
         parser.add_argument("--" + key, required=True)
     parser.add_argument("--function")
-    parser.add_argument("--workflow")
     parser.add_argument("--retry_delay", type=int, default=15)
     args, _ = parser.parse_known_args()
+    logical_date = None
+    try:
+        glue = boto3.client("glue")
+        logical_date = logical_date_for(glue, args.workflow, args.WORKFLOW_RUN_ID)
+        execute_stage(args, glue, logical_date)
+    except Exception as error:
+        # Do not copy exception messages, request URLs or source records into alerts.
+        alert = {
+            "event": "glue_task_failed",
+            "severity": "ERROR",
+            "status": "FAILED",
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "workflow": args.workflow,
+            "workflow_run_id": args.WORKFLOW_RUN_ID,
+            "stage": args.stage,
+            "logical_date": logical_date,
+            "error_type": type(error).__name__,
+        }
+        print(json.dumps(alert), file=sys.stderr, flush=True)
+        raise
+
+
+def execute_stage(args, glue, logical_date):
     with tempfile.TemporaryDirectory() as tmp:
         folder = Path(tmp)
-        run = Run(boto3.client("s3"), args.bucket, args.WORKFLOW_RUN_ID, folder)
+        print(
+            f"{args.stage} run={args.WORKFLOW_RUN_ID} logical_date={logical_date}",
+            flush=True,
+        )
+        run = Run(
+            boto3.client("s3"), args.bucket, args.WORKFLOW_RUN_ID, folder, logical_date
+        )
         if args.stage in ("ingest_files", "ingest_api"):
             client = boto3.client(
                 "lambda",
@@ -228,7 +319,7 @@ def main():
                 run.ingest_api(
                     client,
                     args.function,
-                    boto3.client("glue"),
+                    glue,
                     args.workflow,
                     args.retry_delay,
                 )

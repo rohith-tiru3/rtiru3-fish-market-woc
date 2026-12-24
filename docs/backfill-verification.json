@@ -1,0 +1,211 @@
+{
+  "baseline": "wr_ca98a84eb9d2649bc6b52400e03292a9d63d22cc0dc290d92d5e593c02cf0956",
+  "bronze_objects": 24,
+  "watermark": "2025-12-31T19:25:00",
+  "manifests": 2,
+  "inventory_sha256": "8f1f518d94f7403515ca60e8a330afd3e3769362ff87a83ac670f81a209943f5",
+  "runs": {
+    "2024-07-05": {
+      "run_id": "wr_f46ee7423270c932f81d9941779c206020ebc19623353fa97616dedf46bbe7f0",
+      "row_differences": {
+        "gold.dim_date": [
+          0,
+          0
+        ],
+        "gold.dim_store": [
+          0,
+          0
+        ],
+        "gold.dim_channel": [
+          0,
+          0
+        ],
+        "gold.dim_fish": [
+          0,
+          0
+        ],
+        "gold.dim_customer": [
+          0,
+          0
+        ],
+        "gold.fact_sales": [
+          0,
+          0
+        ],
+        "gold.fact_reviews": [
+          0,
+          0
+        ],
+        "silver.sales": [
+          0,
+          0
+        ],
+        "silver.sales_duplicates": [
+          0,
+          0
+        ],
+        "silver.sales_rejected": [
+          0,
+          0
+        ],
+        "silver.fish_aliases": [
+          0,
+          0
+        ]
+      },
+      "silver_reviews_equal": true,
+      "unchanged_inputs": true,
+      "new_bronze_rows": 0,
+      "rejected": 3,
+      "duplicates": 101,
+      "gold_counts": {
+        "dim_date": 731,
+        "dim_store": 3,
+        "dim_channel": 3,
+        "dim_customer": 1486,
+        "dim_fish": 20,
+        "fact_sales": 16901,
+        "fact_reviews": 1800
+      },
+      "net_sales_gbp": "725115.99"
+    },
+    "2024-07-06": {
+      "run_id": "wr_ede9d5c828d0bfc196809965e986c96aae84199e72489d6e3bcb185f09e82e10",
+      "row_differences": {
+        "gold.dim_date": [
+          0,
+          0
+        ],
+        "gold.dim_store": [
+          0,
+          0
+        ],
+        "gold.dim_channel": [
+          0,
+          0
+        ],
+        "gold.dim_fish": [
+          0,
+          0
+        ],
+        "gold.dim_customer": [
+          0,
+          0
+        ],
+        "gold.fact_sales": [
+          0,
+          0
+        ],
+        "gold.fact_reviews": [
+          0,
+          0
+        ],
+        "silver.sales": [
+          0,
+          0
+        ],
+        "silver.sales_duplicates": [
+          0,
+          0
+        ],
+        "silver.sales_rejected": [
+          0,
+          0
+        ],
+        "silver.fish_aliases": [
+          0,
+          0
+        ]
+      },
+      "silver_reviews_equal": true,
+      "unchanged_inputs": true,
+      "new_bronze_rows": 0,
+      "rejected": 3,
+      "duplicates": 101,
+      "gold_counts": {
+        "dim_date": 731,
+        "dim_store": 3,
+        "dim_channel": 3,
+        "dim_customer": 1486,
+        "dim_fish": 20,
+        "fact_sales": 16901,
+        "fact_reviews": 1800
+      },
+      "net_sales_gbp": "725115.99"
+    },
+    "2024-07-07": {
+      "run_id": "wr_38c265b1dab9824dc1c58d5a1b251fee1f34970517906415ce1da5c29ef25567",
+      "row_differences": {
+        "gold.dim_date": [
+          0,
+          0
+        ],
+        "gold.dim_store": [
+          0,
+          0
+        ],
+        "gold.dim_channel": [
+          0,
+          0
+        ],
+        "gold.dim_fish": [
+          0,
+          0
+        ],
+        "gold.dim_customer": [
+          0,
+          0
+        ],
+        "gold.fact_sales": [
+          0,
+          0
+        ],
+        "gold.fact_reviews": [
+          0,
+          0
+        ],
+        "silver.sales": [
+          0,
+          0
+        ],
+        "silver.sales_duplicates": [
+          0,
+          0
+        ],
+        "silver.sales_rejected": [
+          0,
+          0
+        ],
+        "silver.fish_aliases": [
+          0,
+          0
+        ]
+      },
+      "silver_reviews_equal": true,
+      "unchanged_inputs": true,
+      "new_bronze_rows": 0,
+      "rejected": 3,
+      "duplicates": 101,
+      "gold_counts": {
+        "dim_date": 731,
+        "dim_store": 3,
+        "dim_channel": 3,
+        "dim_customer": 1486,
+        "dim_fish": 20,
+        "fact_sales": 16901,
+        "fact_reviews": 1800
+      },
+      "net_sales_gbp": "725115.99"
+    }
+  },
+  "baseline_counts": {
+    "dim_date": 731,
+    "dim_store": 3,
+    "dim_channel": 3,
+    "dim_customer": 1486,
+    "dim_fish": 20,
+    "fact_sales": 16901,
+    "fact_reviews": 1800
+  },
+  "baseline_net_sales_gbp": "725115.99"
+}

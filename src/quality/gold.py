@@ -32,23 +32,26 @@ RELATIONSHIPS = {
 }
 
 
-def validate_gold(db):
-    """Raise on integrity failures. All identifiers come from the schema above."""
-    failures = []
+def gold_checks(db):
+    """Yield a failure message or None for each completed check."""
     for table, key in PRIMARY_KEYS.items():
         missing, repeated = db.execute(f"""
             SELECT count(*) - count({key}), count({key}) - count(DISTINCT {key})
             FROM gold.{table}
         """).fetchone()
         if missing or repeated:
-            failures.append(f"{table}.{key}: {missing} null, {repeated} duplicate")
+            yield f"{table}.{key}: {missing} null, {repeated} duplicate"
+        else:
+            yield None
 
     channels = db.execute("""
         SELECT count(*) FROM gold.dim_channel
         WHERE channel IS NULL OR channel NOT IN ('walk_in', 'online', 'phone')
     """).fetchone()[0]
     if channels:
-        failures.append(f"dim_channel.channel: {channels} invalid")
+        yield f"dim_channel.channel: {channels} invalid"
+    else:
+        yield None
 
     for fact, links in RELATIONSHIPS.items():
         for column, dimension in links.items():
@@ -58,9 +61,9 @@ def validate_gold(db):
                 ANTI JOIN gold.{dimension} AS d ON f.{column} = d.{key}
             """).fetchone()[0]
             if unmatched:
-                failures.append(
-                    f"{fact}.{column}: {unmatched} null or unmatched in {dimension}"
-                )
+                yield f"{fact}.{column}: {unmatched} null or unmatched in {dimension}"
+            else:
+                yield None
 
     # Signed quantity includes refunds. Keep the calculation decimal until rounding.
     incorrect = db.execute("""
@@ -69,7 +72,13 @@ def validate_gold(db):
             round(quantity::DECIMAL(10, 0) * unit_price_gbp * (1 - discount_pct * 0.01), 2)
     """).fetchone()[0]
     if incorrect:
-        failures.append(f"fact_sales.line_total_gbp: {incorrect} unreconciled")
+        yield f"fact_sales.line_total_gbp: {incorrect} unreconciled"
+    else:
+        yield None
+
+
+def validate_gold(db):
+    failures = [message for message in gold_checks(db) if message]
     if failures:
         raise ValueError("Gold validation failed\n" + "\n".join(failures))
 

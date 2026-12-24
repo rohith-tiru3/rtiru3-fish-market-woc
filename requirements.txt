@@ -10,3 +10,6 @@ tenacity>=8.2
 
 # AWS Glue and Athena pipeline client (also provided by the Lambda runtime)
 boto3>=1.36,<2
+
+# Excel reports for Glue workflow runs
+openpyxl>=3.1,<4

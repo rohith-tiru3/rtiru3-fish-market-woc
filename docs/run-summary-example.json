@@ -1,0 +1,28 @@
+{
+  "rows": {
+    "bronze": {
+      "sales": 17005,
+      "reviews": 1800
+    },
+    "silver": {
+      "sales": 16901,
+      "sales_duplicates": 101,
+      "sales_rejected": 3,
+      "reviews": 1800
+    },
+    "gold": {
+      "dim_date": 731,
+      "dim_store": 3,
+      "dim_channel": 3,
+      "dim_customer": 1486,
+      "dim_fish": 20,
+      "fact_sales": 16901,
+      "fact_reviews": 1800
+    }
+  },
+  "tests": {
+    "passed": 19,
+    "failed": 0
+  },
+  "duration_seconds": 1.4
+}

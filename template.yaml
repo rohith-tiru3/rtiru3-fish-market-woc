@@ -1,6 +1,6 @@
 AWSTemplateFormatVersion: '2010-09-09'
 Transform: AWS::Serverless-2016-10-31
-Description: Fish market ingestion and silver price history, invoked on demand
+Description: Fish market ingestion, price history and on-demand Glue workflow
 Parameters:
   ApiBaseUrl:
     Type: String
@@ -80,6 +80,7 @@ Resources:
               ArnNotEquals:
                 aws:PrincipalArn:
                   - !GetAtt SilverPipelineRole.Arn
+                  - !GetAtt SilverJobRole.Arn
           - Sid: OnlyGoldPipelineWrites
             Effect: Deny
             Principal: '*'
@@ -93,6 +94,7 @@ Resources:
               ArnNotEquals:
                 aws:PrincipalArn:
                   - !GetAtt GoldPipelineRole.Arn
+                  - !GetAtt GoldJobRole.Arn
   SilverPipelineRole:
     Type: AWS::IAM::Role
     Properties:
@@ -333,7 +335,359 @@ Resources:
     Properties:
       LogGroupName: !Sub '/aws/lambda/${ApiLoader}'
       RetentionInDays: 14
+  MarketWorkflow:
+    Type: AWS::Glue::Workflow
+    Properties:
+      Name: !Sub '${AWS::StackName}-pipeline'
+      MaxConcurrentRuns: 1
+  GlueJobAccess:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Action: glue:GetWorkflowRun
+            Resource: !Sub 'arn:${AWS::Partition}:glue:${AWS::Region}:${AWS::AccountId}:workflow/${MarketWorkflow}'
+          - Effect: Allow
+            Action: s3:GetObject
+            Resource: !Sub '${Lake.Arn}/_artifacts/glue/glue_job.py'
+          - Effect: Allow
+            Action: [logs:CreateLogGroup, logs:CreateLogStream, logs:PutLogEvents]
+            Resource: !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws-glue/*'
+  FilesJobRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: glue.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns: [!Ref GlueJobAccess]
+      Policies:
+        - PolicyName: StageAccess
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: lambda:InvokeFunction
+                Resource: !GetAtt FileLoader.Arn
+              - Effect: Allow
+                Action: s3:PutObject
+                Resource:
+                  - !Sub '${Lake.Arn}/_metadata/workflow/*/ingest_files.json'
+  FilesJob:
+    Type: AWS::Glue::Job
+    Properties:
+      Name: !Sub '${AWS::StackName}-ingest_files'
+      Role: !GetAtt FilesJobRole.Arn
+      Command:
+        Name: pythonshell
+        PythonVersion: '3.9'
+        ScriptLocation: !Sub 's3://${Lake}/_artifacts/glue/glue_job.py'
+      MaxCapacity: 0.0625
+      MaxRetries: 0
+      Timeout: 15
+      DefaultArguments:
+        '--workflow': !Ref MarketWorkflow
+        '--bucket': !Ref Lake
+        '--stage': ingest_files
+        '--function': !Ref FileLoader
+  ApiJobRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: glue.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns: [!Ref GlueJobAccess]
+      Policies:
+        - PolicyName: StageAccess
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: [glue:GetWorkflowRunProperties, glue:PutWorkflowRunProperties]
+                Resource: !Sub 'arn:${AWS::Partition}:glue:${AWS::Region}:${AWS::AccountId}:workflow/${MarketWorkflow}'
+              - Effect: Allow
+                Action: lambda:InvokeFunction
+                Resource: !GetAtt ApiLoader.Arn
+              - Effect: Allow
+                Action: s3:PutObject
+                Resource:
+                  - !Sub '${Lake.Arn}/_metadata/workflow/*/ingest_api.json'
+  ApiJob:
+    Type: AWS::Glue::Job
+    Properties:
+      Name: !Sub '${AWS::StackName}-ingest_api'
+      Role: !GetAtt ApiJobRole.Arn
+      Command:
+        Name: pythonshell
+        PythonVersion: '3.9'
+        ScriptLocation: !Sub 's3://${Lake}/_artifacts/glue/glue_job.py'
+      MaxCapacity: 0.0625
+      MaxRetries: 2
+      Timeout: 15
+      DefaultArguments:
+        '--workflow': !Ref MarketWorkflow
+        '--bucket': !Ref Lake
+        '--stage': ingest_api
+        '--retry_delay': '15'
+        '--function': !Ref ApiLoader
+  SilverJobRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: glue.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns: [!Ref GlueJobAccess]
+      Policies:
+        - PolicyName: StageAccess
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: s3:ListBucket
+                Resource: !GetAtt Lake.Arn
+                Condition:
+                  StringEquals:
+                    s3:prefix: _metadata/manifests/
+              - Effect: Allow
+                Action: s3:GetObject
+                Resource:
+                  - !Sub '${Lake.Arn}/_metadata/manifests/*'
+                  - !Sub '${Lake.Arn}/bronze/files/*'
+                  - !Sub '${Lake.Arn}/bronze/api/reviews/*'
+              - Effect: Allow
+                Action: s3:PutObject
+                Resource:
+                  - !Sub '${Lake.Arn}/silver/sales/workflow/*'
+                  - !Sub '${Lake.Arn}/_metadata/workflow/*/bronze_to_silver.json'
+  SilverJob:
+    Type: AWS::Glue::Job
+    Properties:
+      Name: !Sub '${AWS::StackName}-bronze_to_silver'
+      Role: !GetAtt SilverJobRole.Arn
+      Command:
+        Name: pythonshell
+        PythonVersion: '3.9'
+        ScriptLocation: !Sub 's3://${Lake}/_artifacts/glue/glue_job.py'
+      MaxCapacity: 1
+      MaxRetries: 0
+      Timeout: 15
+      DefaultArguments:
+        '--workflow': !Ref MarketWorkflow
+        '--bucket': !Ref Lake
+        '--stage': bronze_to_silver
+        '--additional-python-modules': 'duckdb==1.4.3,numpy==1.26.4,pyarrow==17.0.0'
+  GoldJobRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: glue.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns: [!Ref GlueJobAccess]
+      Policies:
+        - PolicyName: StageAccess
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: s3:GetObject
+                Resource:
+                  - !Sub '${Lake.Arn}/silver/sales/workflow/*'
+              - Effect: Allow
+                Action: s3:PutObject
+                Resource:
+                  - !Sub '${Lake.Arn}/gold/workflow/*'
+                  - !Sub '${Lake.Arn}/_metadata/workflow/*/silver_to_gold.json'
+  GoldJob:
+    Type: AWS::Glue::Job
+    Properties:
+      Name: !Sub '${AWS::StackName}-silver_to_gold'
+      Role: !GetAtt GoldJobRole.Arn
+      Command:
+        Name: pythonshell
+        PythonVersion: '3.9'
+        ScriptLocation: !Sub 's3://${Lake}/_artifacts/glue/glue_job.py'
+      MaxCapacity: 1
+      MaxRetries: 0
+      Timeout: 15
+      DefaultArguments:
+        '--workflow': !Ref MarketWorkflow
+        '--bucket': !Ref Lake
+        '--stage': silver_to_gold
+        '--additional-python-modules': 'duckdb==1.4.3,numpy==1.26.4,pyarrow==17.0.0'
+  TestsJobRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: glue.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns: [!Ref GlueJobAccess]
+      Policies:
+        - PolicyName: StageAccess
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: s3:GetObject
+                Resource:
+                  - !Sub '${Lake.Arn}/gold/workflow/*'
+                  - !Sub '${Lake.Arn}/_metadata/workflow/*/bronze_to_silver.json'
+                  - !Sub '${Lake.Arn}/_metadata/workflow/*/silver_to_gold.json'
+              - Effect: Allow
+                Action: s3:PutObject
+                Resource:
+                  - !Sub '${Lake.Arn}/_metadata/workflow/*/run_tests.json'
+  TestsJob:
+    Type: AWS::Glue::Job
+    Properties:
+      Name: !Sub '${AWS::StackName}-run_tests'
+      Role: !GetAtt TestsJobRole.Arn
+      Command:
+        Name: pythonshell
+        PythonVersion: '3.9'
+        ScriptLocation: !Sub 's3://${Lake}/_artifacts/glue/glue_job.py'
+      MaxCapacity: 1
+      MaxRetries: 0
+      Timeout: 15
+      DefaultArguments:
+        '--workflow': !Ref MarketWorkflow
+        '--bucket': !Ref Lake
+        '--stage': run_tests
+        '--additional-python-modules': 'duckdb==1.4.3'
+  ReportJobRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: glue.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns: [!Ref GlueJobAccess]
+      Policies:
+        - PolicyName: StageAccess
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: s3:GetObject
+                Resource:
+                  - !Sub '${Lake.Arn}/_metadata/workflow/*'
+              - Effect: Allow
+                Action: s3:PutObject
+                Resource:
+                  - !Sub '${Lake.Arn}/_metadata/run_reports/workflow/*'
+  ReportJob:
+    Type: AWS::Glue::Job
+    Properties:
+      Name: !Sub '${AWS::StackName}-publish_report'
+      Role: !GetAtt ReportJobRole.Arn
+      Command:
+        Name: pythonshell
+        PythonVersion: '3.9'
+        ScriptLocation: !Sub 's3://${Lake}/_artifacts/glue/glue_job.py'
+      MaxCapacity: 0.0625
+      MaxRetries: 0
+      Timeout: 15
+      DefaultArguments:
+        '--workflow': !Ref MarketWorkflow
+        '--bucket': !Ref Lake
+        '--stage': publish_report
+  StartPipeline:
+    Type: AWS::Glue::Trigger
+    Properties:
+      WorkflowName: !Ref MarketWorkflow
+      Type: ON_DEMAND
+      Actions:
+        - JobName: !Ref FilesJob
+        - JobName: !Ref ApiJob
+  StartSilver:
+    Type: AWS::Glue::Trigger
+    DependsOn: StartPipeline
+    Properties:
+      WorkflowName: !Ref MarketWorkflow
+      Type: CONDITIONAL
+      StartOnCreation: true
+      Predicate:
+        Logical: AND
+        Conditions:
+          - JobName: !Ref FilesJob
+            LogicalOperator: EQUALS
+            State: SUCCEEDED
+          - JobName: !Ref ApiJob
+            LogicalOperator: EQUALS
+            State: SUCCEEDED
+      Actions:
+        - JobName: !Ref SilverJob
+  StartGold:
+    Type: AWS::Glue::Trigger
+    DependsOn: StartSilver
+    Properties:
+      WorkflowName: !Ref MarketWorkflow
+      Type: CONDITIONAL
+      StartOnCreation: true
+      Predicate:
+        Logical: AND
+        Conditions:
+          - JobName: !Ref SilverJob
+            LogicalOperator: EQUALS
+            State: SUCCEEDED
+      Actions:
+        - JobName: !Ref GoldJob
+  StartTests:
+    Type: AWS::Glue::Trigger
+    DependsOn: StartGold
+    Properties:
+      WorkflowName: !Ref MarketWorkflow
+      Type: CONDITIONAL
+      StartOnCreation: true
+      Predicate:
+        Logical: AND
+        Conditions:
+          - JobName: !Ref GoldJob
+            LogicalOperator: EQUALS
+            State: SUCCEEDED
+      Actions:
+        - JobName: !Ref TestsJob
+  StartReport:
+    Type: AWS::Glue::Trigger
+    DependsOn: StartTests
+    Properties:
+      WorkflowName: !Ref MarketWorkflow
+      Type: CONDITIONAL
+      StartOnCreation: true
+      Predicate:
+        Logical: AND
+        Conditions:
+          - JobName: !Ref TestsJob
+            LogicalOperator: EQUALS
+            State: SUCCEEDED
+      Actions:
+        - JobName: !Ref ReportJob
 Outputs:
+  PipelineWorkflow:
+    Value: !Ref MarketWorkflow
   LakeBucket:
     Value: !Ref Lake
   FileFunction:
