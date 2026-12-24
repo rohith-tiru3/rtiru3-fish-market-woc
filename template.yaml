@@ -1,0 +1,195 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: Fish market bronze ingestion, invoked on demand
+Parameters:
+  ApiBaseUrl:
+    Type: String
+    Default: ''
+    AllowedPattern: '^$|https://[^?# ]+'
+    Description: Leave blank to use the IAM-protected mock API.
+  MockFailureRate:
+    Type: Number
+    Default: 0.05
+    MinValue: 0
+    MaxValue: 1
+Globals:
+  Function:
+    Runtime: python3.13
+    CodeUri: src/ingestion/
+    MemorySize: 512
+    Timeout: 300
+    ReservedConcurrentExecutions: 1
+    Environment:
+      Variables:
+        LAKE_BUCKET: !Ref Lake
+Resources:
+  Lake:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      VersioningConfiguration:
+        Status: Enabled
+  LakePolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref Lake
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Deny
+            Principal: '*'
+            Action: s3:*
+            Resource: [!GetAtt Lake.Arn, !Sub '${Lake.Arn}/*']
+            Condition:
+              Bool:
+                aws:SecureTransport: 'false'
+  FileLoader:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: aws_bronze.files_handler
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: s3:ListBucket
+              Resource: !GetAtt Lake.Arn
+              Condition:
+                StringEquals:
+                  s3:prefix: _metadata/manifests/files/
+            - Effect: Allow
+              Action: s3:GetObject
+              Resource:
+                - !Sub '${Lake.Arn}/incoming/raw/fish_market_sales.csv'
+                - !Sub '${Lake.Arn}/incoming/raw/customer_reviews.jsonl'
+                - !Sub '${Lake.Arn}/incoming/reference/stores.csv'
+                - !Sub '${Lake.Arn}/incoming/reference/fish_catalogue.json'
+                - !Sub '${Lake.Arn}/incoming/reference/price_list.json'
+            - Effect: Allow
+              Action: [s3:GetObject, s3:PutObject]
+              Resource:
+                - !Sub '${Lake.Arn}/bronze/files/*'
+                - !Sub '${Lake.Arn}/_metadata/manifests/files/*'
+            - Effect: Allow
+              Action: s3:PutObject
+              Resource: !Sub '${Lake.Arn}/_metadata/run_reports/files/*'
+  ApiLoader:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: aws_bronze.api_handler
+      Environment:
+        Variables:
+          API_BASE_URL: !Ref ApiBaseUrl
+          GATEWAY_URL: !GetAtt MockGateway.ApiEndpoint
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: s3:ListBucket
+              Resource: !GetAtt Lake.Arn
+              Condition:
+                StringEquals:
+                  s3:prefix:
+                    - _metadata/manifests/api/
+                    - _metadata/watermarks/reviews.json
+            - Effect: Allow
+              Action: execute-api:Invoke
+              Resource:
+                - !Sub 'arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${MockGateway}/$default/GET/fish'
+                - !Sub 'arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${MockGateway}/$default/GET/prices'
+                - !Sub 'arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${MockGateway}/$default/GET/reviews'
+                - !Sub 'arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${MockGateway}/$default/GET/health'
+            - Effect: Allow
+              Action: [s3:GetObject, s3:PutObject]
+              Resource:
+                - !Sub '${Lake.Arn}/bronze/api/*'
+                - !Sub '${Lake.Arn}/_metadata/manifests/api/*'
+                - !Sub '${Lake.Arn}/_metadata/watermarks/reviews.json'
+            - Effect: Allow
+              Action: s3:PutObject
+              Resource: !Sub '${Lake.Arn}/_metadata/run_reports/api/*'
+  MockGateway:
+    Type: AWS::ApiGatewayV2::Api
+    Properties:
+      Name: !Sub '${AWS::StackName}-mock'
+      ProtocolType: HTTP
+  MockApi:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: mock_gateway.handler
+      Timeout: 20
+      Environment:
+        Variables:
+          FAILURE_RATE: !Ref MockFailureRate
+          LOADER_ARN_PREFIX: !Sub 'arn:${AWS::Partition}:sts::${AWS::AccountId}:assumed-role/${ApiLoaderRole}/'
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: s3:GetObject
+              Resource:
+                - !Sub '${Lake.Arn}/incoming/reference/fish_catalogue.json'
+                - !Sub '${Lake.Arn}/incoming/reference/price_list.json'
+                - !Sub '${Lake.Arn}/incoming/raw/customer_reviews.jsonl'
+  MockIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref MockGateway
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !GetAtt MockApi.Arn
+      PayloadFormatVersion: '2.0'
+  MockRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref MockGateway
+      RouteKey: 'GET /{endpoint}'
+      AuthorizationType: AWS_IAM
+      Target: !Sub 'integrations/${MockIntegration}'
+  MockStage:
+    Type: AWS::ApiGatewayV2::Stage
+    Properties:
+      ApiId: !Ref MockGateway
+      StageName: '$default'
+      AutoDeploy: true
+      DefaultRouteSettings:
+        ThrottlingBurstLimit: 10
+        ThrottlingRateLimit: 10
+  MockPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref MockApi
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub 'arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${MockGateway}/$default/GET/*'
+  MockLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/${MockApi}'
+      RetentionInDays: 14
+  FileLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/${FileLoader}'
+      RetentionInDays: 14
+  ApiLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/${ApiLoader}'
+      RetentionInDays: 14
+Outputs:
+  LakeBucket:
+    Value: !Ref Lake
+  FileFunction:
+    Value: !Ref FileLoader
+  ApiFunction:
+    Value: !Ref ApiLoader
+  MockApiUrl:
+    Value: !GetAtt MockGateway.ApiEndpoint
+  MockFunction:
+    Value: !Ref MockApi
