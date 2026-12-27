@@ -17,7 +17,7 @@ Fish Market mock API on http://localhost:8000 (Ctrl+C to stop)
 ```
 
 ```bash
-% python3 scripts/replay_stream.py --limit 5 
+% python3 scripts/replay_stream.py --limit 5
 {"event_id": "E000389", "event_time": "2025-12-20T08:00:16", "event_type": "order_line_created", "order_id": "FM-L01293", "channel": "online", "store_id": "S01", "fish_id": "F07", "quantity": 1, "unit_price_gbp": 13.5}
 {"event_id": "E001083", "event_time": "2025-12-20T08:00:36", "event_type": "order_line_created", "order_id": "FM-L00531", "channel": "online", "store_id": "S01", "fish_id": "F07", "quantity": 1, "unit_price_gbp": 13.5}
 {"event_id": "E002555", "event_time": "2025-12-20T08:00:45", "event_type": "order_line_created", "order_id": "FM-L00995", "channel": "phone", "store_id": "S03", "fish_id": "F10", "quantity": 2, "unit_price_gbp": 9.98}
@@ -25,7 +25,7 @@ Fish Market mock API on http://localhost:8000 (Ctrl+C to stop)
 {"event_id": "E002316", "event_time": "2025-12-20T08:01:06", "event_type": "order_line_created", "order_id": "FM-L00175", "channel": "walk_in", "store_id": "S01", "fish_id": "F07", "quantity": 2, "unit_price_gbp": 13.5}
 ```
 ```bash
-% curl "http://localhost:8000/prices?date=2024-07-06" 
+% curl "http://localhost:8000/prices?date=2024-07-06"
 {
   "date": "2024-07-06",
   "data": [
@@ -100,7 +100,7 @@ Fish Market mock API on http://localhost:8000 (Ctrl+C to stop)
       "valid_to": "2024-12-31"
     }
   ]
-}     
+}
 ```
 
 # Three suspected data problems noted in docs/first-look.md

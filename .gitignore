@@ -22,6 +22,7 @@ logs/
 
 # Local lake output (keep it out of git)
 lake/
+/lake-old*/
 output/
 *.parquet
 *.duckdb
@@ -36,3 +37,13 @@ metastore_db/
 .DS_Store
 .idea/
 .vscode/
+
+# AWS SAM build artifacts
+/.aws-sam/
+
+# AWS CDK synthesis and Lambda dependency staging
+/cdk.out/
+/.cdk-build/
+/cdk.context.json
+/cdk-outputs*.json
+/.cdk/
