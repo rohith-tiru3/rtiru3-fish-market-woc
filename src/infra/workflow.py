@@ -2,7 +2,7 @@
 
 from aws_cdk import aws_glue as glue, aws_s3_assets as assets
 
-from scripts.package_glue import package
+from scripts.package_glue import ROOT, package
 
 SILVER = "silver/sales/workflow/*"
 GOLD = "gold/workflow/*"
@@ -11,8 +11,8 @@ DUCKDB = "duckdb==1.4.3"
 TRANSFORM = DUCKDB + ",numpy==1.26.4,pyarrow==17.0.0"
 
 
-def pipeline(stack, files, api):
-    script_path = stack.build_dir / "glue_job.py"
+def pipeline(stack, access, files, api):
+    script_path = ROOT / ".cdk-build/glue_job.py"
     script_path.write_text(package())
     script = assets.Asset(stack, "GlueScript", path=str(script_path))
     workflow = glue.CfnWorkflow(
@@ -24,11 +24,11 @@ def pipeline(stack, files, api):
     jobs = {}
 
     def job(key, stage, *, loader=None, modules=None, reads=(), writes=()):
-        role = stack.role(key, "glue")
-        stack.allow(
+        role = access.role(key, "glue")
+        access.allow(
             key, ["s3:GetObject"], [script.bucket.arn_for_objects(script.s3_object_key)]
         )
-        stack.allow(
+        access.allow(
             key,
             ["logs:CreateLogGroup", "logs:CreateLogStream", "logs:PutLogEvents"],
             [
@@ -37,13 +37,13 @@ def pipeline(stack, files, api):
                 )
             ],
         )
-        args = {"--bucket": stack.lake.bucket_name, "--stage": stage}
+        args = {"--bucket": access.lake.bucket_name, "--stage": stage}
         if loader:
             args["--function"] = loader.function_name
-            stack.allow(key, ["lambda:InvokeFunction"], [loader.function_arn])
+            access.allow(key, ["lambda:InvokeFunction"], [loader.function_arn])
         if stage == "ingest_api":
             args.update({"--workflow": workflow.ref, "--retry_delay": "15"})
-            stack.allow(
+            access.allow(
                 key,
                 ["glue:GetWorkflowRunProperties", "glue:PutWorkflowRunProperties"],
                 [stack.format_arn(service="glue", resource="workflow/" + workflow.ref)],
@@ -51,10 +51,10 @@ def pipeline(stack, files, api):
         if modules:
             args["--additional-python-modules"] = modules
         if reads:
-            stack.objects(key, ["s3:GetObject"], *reads)
+            access.objects(key, ["s3:GetObject"], *reads)
         if stage != "publish_report":
             writes = (*writes, META + stage + ".json")
-        stack.objects(key, ["s3:PutObject"], *writes)
+        access.objects(key, ["s3:PutObject"], *writes)
         task = glue.CfnJob(
             stack,
             key,
@@ -81,7 +81,7 @@ def pipeline(stack, files, api):
         reads=("_metadata/manifests/*", "bronze/files/*", "bronze/api/reviews/*"),
         writes=(SILVER,),
     )
-    stack.listing("SilverJob", "_metadata/manifests/")
+    access.listing("SilverJob", "_metadata/manifests/")
     job("GoldJob", "silver_to_gold", modules=TRANSFORM, reads=(SILVER,), writes=(GOLD,))
     job(
         "TestsJob",
@@ -92,7 +92,7 @@ def pipeline(stack, files, api):
     job(
         "ReportJob",
         "publish_report",
-        reads=(META + "*",),
+        reads=tuple(META + name + ".json" for name in jobs),
         writes=("_metadata/run_reports/workflow/*",),
     )
 

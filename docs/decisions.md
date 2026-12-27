@@ -212,14 +212,43 @@ Use one [Glue workflow](glue-workflow.md) to start the file and API loaders in p
 
 The workflow is on demand. Each run incurs Glue job startup time and compute charges. The current dataset fits on one worker, and the pipeline retains snapshots per run.
 
-## Decision 011 — Use AWS CDK for infrastructure as code
+## Decision 011 — AWS CDK for infrastructure and GitHub Actions for CI/CD
 
-**Accepted for [Module 8](../modules/08-iac-and-cicd.md).** Use AWS CDK v2 with Python to define the fish market platform. Parameterise the resource name prefix, AWS Region and environment so the same code can provision separate `dev` and `demo` stacks. Default to London (`eu-west-2`).
+**Accepted 27 December 2026 for [Module 8](../modules/08-iac-and-cicd.md).** The CDK application and [pull request workflow](../.github/workflows/pull-request.yml) are defined in the repository. The [dev deployment workflow](../.github/workflows/deploy-dev.yml) is defined. Hosted activation requires [repository and AWS setup](cdk-platform.md#continuous-deployment-on-merge).
 
-**Why CDK.** The platform already runs on AWS, and the team maintains the ingestion, transformation and test code in Python. CDK lets us reuse Python constructs for the six Glue jobs and test their dependencies and IAM permissions. It synthesises CloudFormation templates, so CloudFormation manages stack state. Terraform and OpenTofu offer broader provider support but would introduce a separate state backend and locking configuration for this AWS-only project.
+### Decision and rationale
 
-**Scope and trade-offs.** The CDK application will define the S3 lake layers, Lambda functions, API Gateway, Glue workflow and catalogue, least-privilege execution roles and budget alert. The team will need to maintain the CDK toolchain and bootstrap each target account and Region. Pull requests should run infrastructure tests and `cdk synth`, then review `cdk diff` for resource replacements and permission changes before deployment.
+Use AWS CDK v2 with Python to define the fish market platform. GitHub Actions runs offline validation. The deployment workflow invokes the CDK CLI for reviewed changes. AWS CloudFormation manages stack state. Keep generated templates, packaged assets and credentials out of Git.
 
-**Transition.** The existing [SAM template](../template.yaml) remains the source of truth for the live `fish-market-bronze` stack. Validate CDK in an isolated environment first. Before transferring ownership, review the migration plan for each resource and preserve the existing lake bucket, data and Iceberg metadata. Each live resource should have one managing stack.
+The work done so far already maintains ingestion, transformations and tests in Python. CDK lets us reuse constructs across six Glue jobs and test their dependencies alongside the pipeline. GitHub Actions puts the results on the pull request where reviewers decide whether to merge.
 
-**Implementation.** The [CDK platform guide](cdk-platform.md) describes the Python stack, its access boundaries, the monthly AWS budget and how to synthesise isolated environments. The SAM deployment remains independent.
+
+### Scope and delivery
+
+The [CDK application](../src/infra/app.py) defines the three S3 lake layers, Lambda functions, API Gateway, Glue workflow and catalogue, Athena workgroup, least-privilege execution roles and monthly budget alerts. The [configuration](../cdk.json) defaults to `fish-market-dev` in London (`eu-west-2`). Set the prefix, environment and Region to provision a separate `demo` stack.
+
+| Trigger | Checks and actions |
+|---|---|
+| Every pull request | Run pre-commit, unit tests, transformations and data checks against clean fixtures. Run the [infrastructure tests](../tests/test_cdk.py) and `cdk synth --no-lookups` for dev and demo. Require passing checks before merge. Keep deployment credentials unavailable to pull request code. |
+| Trusted change review | Use `cdk diff` against the target stack to review resource replacements, lake retention and IAM changes before merge. |
+| Merge to the default branch | Recheck the merged commit, package its Lambda and Glue assets and run `cdk deploy` for dev. Record the commit, stack and deployment outcome. Keep demo deployments separate. |
+
+Use GitHub OIDC to obtain temporary AWS credentials. Restrict the deployment role to the designated repository and deployment environment. Keep the review role separate from the deployment role and from runtime pipeline roles. Supply `BudgetEmail` through an environment secret.
+
+### Existing stack and recovery
+
+The [SAM template](../template.yaml) remains the source of truth for the live `fish-market-bronze` stack. Validate CDK in an isolated environment first. Before transferring ownership, review each resource and preserve the existing lake bucket, data and Iceberg metadata. Each resource should have one managing stack.
+
+If deployment fails, inspect CloudFormation events and verify rollback before retrying. Redeploy the last known good revision when needed. Stack rollback does not restore data written by pipeline jobs. Follow the [CDK platform guide](cdk-platform.md) for setup, verification and deployment.
+
+## Decision 012 — Remote stack state and concurrent deployments
+
+**Accepted 27 December 2026 · Module 8**
+
+Use CloudFormation as the remote state manager for the [AWS CDK platform](cdk-platform.md#remote-state-and-concurrent-deployments). Stack identity combines AWS account, Region and stack name. Each environment has its own stack. The CDK bootstrap bucket holds deployment assets. The lake bucket holds business data. Neither needs a second copy of stack state.
+
+CloudFormation controls conflicting operations on the same stack. A second incompatible update can fail while the first runs. This protection covers the stack operation only. It does not queue CI jobs, coordinate separate stacks or lock their shared inputs. The [deployment wrapper](../scripts/cdk.sh) blocks hotswap and watch modes to keep changes under CloudFormation control. The dev deployment uses a concurrency group for the London stack with cancellation of active deployments disabled.
+
+Keep CDK source, configuration and dependency pins in Git. Exclude generated assemblies, staged assets, local context, deployment outputs, DuckDB files, lake backups and any Terraform state. Run the [repository checks](../tests/test_infra_state.py) to verify the exclusions. Local synthesis can be repeated from the source tree. Deleting local output does not remove deployed resources.
+
+See [AWS CDK deployment](https://docs.aws.amazon.com/cdk/v2/guide/deploy.html), [CDK assets](https://docs.aws.amazon.com/cdk/v2/guide/assets.html) and [CloudFormation stack events](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/view-stack-events.html).

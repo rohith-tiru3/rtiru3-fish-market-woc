@@ -2,6 +2,7 @@
 
 import json
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -20,15 +21,12 @@ class PlatformTests(unittest.TestCase):
             out = Path(cls.directory.name) / stage
             subprocess.run(
                 [
-                    "bash",
-                    "scripts/cdk.sh",
+                    sys.executable,
+                    "scripts/platform.py",
                     "synth",
-                    "--quiet",
-                    "--no-lookups",
+                    stage,
                     "--output",
                     str(out),
-                    "-c",
-                    f"environment={stage}",
                 ],
                 check=True,
             )
@@ -140,6 +138,35 @@ class PlatformTests(unittest.TestCase):
             },
         )
 
+    def test_disposable_only_for_teardown(self):
+        out = Path(self.directory.name) / "teardown"
+        command = [
+            "bash",
+            "scripts/cdk.sh",
+            "synth",
+            "--quiet",
+            "--no-lookups",
+            "--output",
+            str(out),
+            "-c",
+            "disposable=true",
+        ]
+        denied = subprocess.run(command, capture_output=True, text=True)
+        self.assertNotEqual(denied.returncode, 0)
+        self.assertIn("Disposable mode is reserved", denied.stderr + denied.stdout)
+        subprocess.run([*command, "-c", "environment=teardown"], check=True)
+        disposable = json.loads(
+            (out / "fish-market-teardown.template.json").read_text()
+        )
+        resources = disposable["Resources"]
+        self.assertEqual(set(resources), set(self.resources))
+        for resource in resources.values():
+            self.assertEqual(resource.get("DeletionPolicy", "Delete"), "Delete")
+        for stage in ("dev", "demo"):
+            for resource in self.templates[stage]["Resources"].values():
+                if resource["Type"] in ("AWS::Glue::Database", "AWS::S3::Bucket"):
+                    self.assertEqual(resource["DeletionPolicy"], "Retain")
+
     def test_isolation(self):
         for stage, template in self.templates.items():
             r = template["Resources"]
@@ -164,3 +191,118 @@ class PlatformTests(unittest.TestCase):
             ):
                 self.assertIn(k, template["Outputs"])
             self.assertNotIn("fish-market-bronze", json.dumps(template))
+
+    def test_retention_and_budget_order(self):
+        for resource in self.resources.values():
+            if resource["Type"] in ("AWS::S3::Bucket", "AWS::Glue::Database"):
+                self.assertEqual(resource["DeletionPolicy"], "Retain")
+                self.assertEqual(resource["UpdateReplacePolicy"], "Retain")
+            if resource["Type"] == "AWS::S3::Bucket":
+                self.assertIn("MonthlyBudget", resource["DependsOn"])
+
+    def test_task_permissions(self):
+        policies = {
+            policy["Roles"][0]["Ref"]: policy["PolicyDocument"]["Statement"]
+            for policy in self.by_type("IAM::Policy")
+        }
+        for key, role in self.resources.items():
+            if role["Type"] != "AWS::IAM::Role":
+                continue
+            props = role["Properties"]
+            self.assertFalse(props.get("ManagedPolicyArns"))
+            trust = props["AssumeRolePolicyDocument"]["Statement"]
+            self.assertEqual(len(trust), 1)
+            service = "glue" if "JobRole" in key else "lambda"
+            self.assertEqual(
+                trust[0]["Principal"], {"Service": service + ".amazonaws.com"}
+            )
+            statements = policies[key]
+            if key.startswith("ReportJob"):
+                reads = json.dumps(
+                    [s["Resource"] for s in statements if "s3:GetObject" in s["Action"]]
+                )
+                for stage in (
+                    "ingest_files",
+                    "ingest_api",
+                    "bronze_to_silver",
+                    "silver_to_gold",
+                    "run_tests",
+                ):
+                    self.assertIn("/_metadata/workflow/*/" + stage + ".json", reads)
+                for prefix in (
+                    "/bronze/",
+                    "/silver/",
+                    "/gold/",
+                    "/_metadata/workflow/*/*",
+                ):
+                    self.assertNotIn(prefix, reads)
+            if key.startswith("ApiLoader"):
+                listing = [s for s in statements if s["Action"] == "s3:ListBucket"]
+                self.assertEqual(len(listing), 1)
+                self.assertCountEqual(
+                    listing[0]["Condition"]["StringLike"]["s3:prefix"],
+                    ["_metadata/manifests/api/", "_metadata/watermarks/reviews.json"],
+                )
+
+    def test_custom_target(self):
+        out = Path(self.directory.name) / "custom"
+        subprocess.run(
+            [
+                sys.executable,
+                "scripts/platform.py",
+                "synth",
+                "demo",
+                "--prefix",
+                "coastal",
+                "--region",
+                "eu-west-1",
+                "--output",
+                str(out),
+            ],
+            check=True,
+        )
+        assembly = json.loads((out / "manifest.json").read_text())
+        stack = assembly["artifacts"]["coastal-demo"]
+        self.assertTrue(stack["environment"].endswith("/eu-west-1"))
+        template = json.loads((out / "coastal-demo.template.json").read_text())
+        self.assertEqual(
+            template["Resources"]["MarketWorkflow"]["Properties"]["Name"],
+            "coastal-demo-pipeline",
+        )
+
+
+class TargetTests(unittest.TestCase):
+    def test_invalid_targets(self):
+        from src.infra.target import stack_name
+
+        for args in (
+            ("fish-market", "bronze", "eu-west-2"),
+            ("../lake", "dev", "eu-west-2"),
+            ("fish-market", "dev", "../other"),
+        ):
+            with self.assertRaises(ValueError):
+                stack_name(*args)
+
+    def test_deploy_arguments(self):
+        from unittest.mock import patch
+        from scripts import platform
+
+        with (
+            patch.dict("os.environ", {"BUDGET_EMAIL": "test@example.com"}, clear=True),
+            patch.object(
+                sys, "argv", ["platform.py", "deploy", "demo", "--profile", "training"]
+            ),
+            patch.object(platform.subprocess, "run") as run,
+        ):
+            run.return_value.returncode = 0
+            self.assertEqual(platform.main(), 0)
+            command = run.call_args.args[0]
+            self.assertEqual(command[2:4], ["deploy", "fish-market-demo"])
+            for arg in (
+                "prefix=fish-market",
+                "environment=demo",
+                "region=eu-west-2",
+                "BudgetEmail=test@example.com",
+            ):
+                self.assertIn(arg, command)
+            self.assertEqual(run.call_args.kwargs["env"]["AWS_PROFILE"], "training")
